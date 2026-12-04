@@ -24,6 +24,7 @@ import {
   RingGeometry,
   ShaderMaterial,
   SphereGeometry,
+  Texture,
   TorusGeometry,
   TubeGeometry,
   Vector2,
@@ -37,7 +38,7 @@ import { CELL, PROP_K, WALL_T, clamp, damp, easeOutBack, makeRng, smoothstep } f
 import type { Particles } from './particles';
 import { createTrapSticker, unitsPerPixel, type CanvasSprite } from './sprites';
 import { PIT_R } from './maze3d';
-import { pitLipTexture, pitWallTexture, radialTexture } from './textures';
+import { grassSet, pitLipTexture, pitWallTexture, radialTexture } from './textures';
 
 export type TrapsView = {
   group: Group;
@@ -78,6 +79,8 @@ type Assets = {
   stoneMat: Material;
   cap: BufferGeometry;
   capMat: Material;
+  /** turf texture clones owned by the cap (their images are shared and must not be disposed) */
+  capMaps: Texture[];
   scorch: BufferGeometry;
   scorchMat: Material;
   fireGlowMat: Material;
@@ -336,7 +339,17 @@ const buildAssets = (): Assets => {
   const stoneMat = keepM(new MeshStandardMaterial({ color: '#9a948a', roughness: 0.9 }));
   const cap = keep(new CircleGeometry(PIT_R + 0.03, 32));
   cap.rotateX(-Math.PI / 2);
-  const capMat = keepM(new MeshLambertMaterial({ color: '#4f7d2e' }));
+  // same turf as the floor (shared images, own repeat: one texture tile per maze cell)
+  const turf = grassSet();
+  const capRep = (2 * (PIT_R + 0.03)) / CELL;
+  const capMaps = [turf.map.clone(), turf.normalMap.clone()];
+  for (const m of capMaps) {
+    m.repeat.set(capRep, capRep);
+    m.offset.set(0.5 - capRep / 2, 0.5 - capRep / 2);
+  }
+  const capMat = keepM(
+    new MeshStandardMaterial({ map: capMaps[0] ?? null, normalMap: capMaps[1] ?? null, roughness: 0.95, metalness: 0 }),
+  );
   const crumbParts: BufferGeometry[] = [];
   const rnd = makeRng(5);
   for (let i = 0; i < 9; i++) {
@@ -531,6 +544,7 @@ const buildAssets = (): Assets => {
     stoneMat,
     cap,
     capMat,
+    capMaps,
     scorch,
     scorchMat,
     fireGlowMat,
@@ -944,6 +958,7 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
         m.dispose();
       }
       windowTex.dispose();
+      for (const m of A.capMaps) m.dispose();
       windowMat.dispose();
     },
   };

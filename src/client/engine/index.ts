@@ -6,9 +6,10 @@ import { opposite } from '../../shared/maze/types';
 import type { TrapType } from '../../shared/rules';
 import { RUN_SPEED } from '../../shared/rules';
 import { createBubbles } from '../three/bubbles';
-import { BACK, createCameraRig, type FollowInput } from '../three/camera';
+import { BACK, CAM_HEIGHT, createCameraRig, type FollowInput } from '../three/camera';
 import {
   CELL,
+  WALL_H,
   clamp,
   damp,
   dirOf,
@@ -673,7 +674,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       if (glide) {
         noClip = true;
         const d = Math.hypot(glide.toX - glide.fromX, glide.toZ - glide.fromZ);
-        lift = Math.sin(clamp(glide.t / glide.dur, 0, 1) * Math.PI) * Math.min(3.5, d * 0.3);
+        // rise fast (the eased glide has barely left the corridor by then), cruise clear of the wall
+        // tops, drop back into the target corridor at the end: the camera never cuts through concrete
+        const arc = Math.min(1, Math.sin(clamp(glide.t / glide.dur, 0, 1) * Math.PI) * 1.8);
+        lift = arc * Math.min(WALL_H + 1.4 - CAM_HEIGHT, d * 0.4);
       }
     } else {
       stepRun(dt);

@@ -79,7 +79,9 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
       id: e.pointerId,
       x0: e.clientX,
       y0: e.clientY,
-      t0: performance.now(),
+      // event timestamps, not handler time: a janky frame that delays the moves must not turn a
+      // quick flick into a hold
+      t0: e.timeStamp,
       x: e.clientX,
       y: e.clientY,
       state: 'pending',
@@ -106,7 +108,7 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
     e.preventDefault();
     t.x = e.clientX;
     t.y = e.clientY;
-    checkSwipe(t, performance.now());
+    checkSwipe(t, e.timeStamp);
   };
 
   const end = (e: PointerEvent): void => {
@@ -114,7 +116,7 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
     if (!t) return;
     t.x = e.clientX;
     t.y = e.clientY;
-    if (e.type === 'pointerup') checkSwipe(t, performance.now());
+    if (e.type === 'pointerup') checkSwipe(t, e.timeStamp);
     window.clearTimeout(t.timer);
     tracks.delete(e.pointerId);
     if (t.state === 'hold') setHoldCount(Math.max(0, holdCount - 1));

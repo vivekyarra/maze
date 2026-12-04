@@ -44,7 +44,7 @@ export type CameraRig = {
 };
 
 export const BACK = 4.3;
-const HEIGHT = 2.1;
+export const CAM_HEIGHT = 2.1;
 const LOOK_AHEAD = 4.8;
 const LOOK_Y = 1.0;
 const FRONT_MAX = 6.8;
@@ -128,7 +128,7 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
       while (sh > 0.02 && !grid.pointFree(inp.x + bx * dist + rx * sh, inp.z + bz * dist + rz * sh, 0.18)) sh -= 0.04;
     }
     sh = Math.max(0, sh);
-    pos.set(inp.x + bx * dist + rx * sh, lerp(HEIGHT, HERO_H, he) + inp.hop * 0.35 + raise + inp.lift, inp.z + bz * dist + rz * sh);
+    pos.set(inp.x + bx * dist + rx * sh, lerp(CAM_HEIGHT, HERO_H, he) + inp.hop * 0.35 + raise + inp.lift, inp.z + bz * dist + rz * sh);
     const open2 = (1 - close) * (1 - close);
     const ahead2 = Math.min(ahead * open2 + 0.3, lerp(ahead, Math.max(0.6, front - 0.3), wallK)) * (1 - he);
     // look ahead mostly along the mascot's own heading (leads into turns)

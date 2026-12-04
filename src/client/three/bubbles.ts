@@ -293,7 +293,7 @@ export const createBubbles = (): BubblesView => {
         const hpx = e.sprite.height * k * fit;
         const top = (0.5 - tmp.y * 0.5) * viewportH - hpx;
         const minTop = topInset + EDGE;
-        if (top < minTop && hpx > 1) cy = Math.min(3, (minTop - top) / hpx);
+        if (top < minTop && hpx > 1) cy = Math.min(40, (minTop - top) / hpx);
       }
       e.sprite.sprite.center.set(cx, cy);
       e.sprite.sprite.scale.set(e.sprite.width * upp * k * fit * Math.max(0.02, flipX), e.sprite.height * upp * k * fit, 1);

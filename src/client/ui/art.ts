@@ -71,8 +71,9 @@ const meadow = (seed: number): string => {
   return out;
 };
 
+// Wide, short cards crop the sky, never the grass: Pebble keeps clear of the bottom play dock.
 export const entranceArt = (mood: Mood = 'wave'): string => `
-<svg class="scene" viewBox="0 0 360 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+<svg class="scene" viewBox="0 0 360 300" preserveAspectRatio="xMidYMax slice" aria-hidden="true" focusable="false">
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--sky-a)"/><stop offset="1" stop-color="var(--sky-b)"/></linearGradient>
     <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--wall-a)"/><stop offset=".7" stop-color="var(--wall-b)"/><stop offset="1" stop-color="var(--wall-c)"/></linearGradient>

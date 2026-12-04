@@ -9,7 +9,11 @@ import { createApiRouter } from '../src/server/routes/api';
 import { Rng } from '../src/shared/maze/rng';
 import { isMeaningfulDisguise, TRAP_TYPES } from '../src/shared/rules';
 
-const STORE_KEY = 'trustme-web-store-v1';
+// Bump the version whenever the maze generator changes: the store holds the generated daily maze,
+// so returning visitors would otherwise keep yesterday's layout rules. The username lives under its
+// own key and survives the bump.
+const STORE_KEY = 'trustme-web-store-v2';
+const LEGACY_STORE_KEYS = ['trustme-web-store-v1'];
 const USER_KEY = 'trustme-web-user';
 const SUBREDDIT = 'TrustMeMaze';
 const FAKE_GHOSTS = [
@@ -42,6 +46,14 @@ const safeSet = (key: string, value: string): void => {
 
 const isSnapshot = (v: unknown): v is MemorySnapshot =>
   typeof v === 'object' && v !== null && 'v' in v && v.v === 1 && 'entries' in v && Array.isArray(v.entries);
+
+for (const k of LEGACY_STORE_KEYS) {
+  try {
+    localStorage.removeItem(k);
+  } catch {
+    // ignore
+  }
+}
 
 if (new URLSearchParams(location.search).has('reset')) {
   try {

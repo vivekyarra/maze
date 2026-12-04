@@ -22,6 +22,18 @@ export const openOverlay = (
     el.addEventListener('click', (e) => {
       if (e.target === el) fn();
     });
+    // Escape dismisses it too (only the topmost overlay, and only while it is on screen)
+    const onKey = (e: KeyboardEvent): void => {
+      if (!el.isConnected) {
+        window.removeEventListener('keydown', onKey, true);
+        return;
+      }
+      if (e.key !== 'Escape' || [...host.querySelectorAll(':scope > .overlay')].at(-1) !== el) return;
+      e.stopPropagation();
+      window.removeEventListener('keydown', onKey, true);
+      fn();
+    };
+    window.addEventListener('keydown', onKey, true);
   }
   host.append(el);
   return { el, panel, close: () => dismiss(el) };
