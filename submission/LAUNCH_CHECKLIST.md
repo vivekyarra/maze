@@ -33,6 +33,7 @@ npx devvit playtest r/TrustMeMaze
 - [ ] Check that bubbles show real usernames on a second account.
 
 ## 4. Devpost
+- [ ] Include the browser demo link: https://vivekyarra.github.io/maze/
 - [ ] Fill links in `submission/DEVPOST.md` and paste it into Devpost.
 - [ ] 60-second video: splash → walk → a real *con* → a real *save* → result card → ghost mode.
 - [ ] 3 screenshots: splash card, trap with bubble, result reveal.

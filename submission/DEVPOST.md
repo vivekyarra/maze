@@ -3,15 +3,16 @@
 **Links**
 - App listing: `https://developers.reddit.com/apps/trust-me-maze` _(fill in after `npm run deploy`)_
 - Subreddit: `r/TrustMeMaze` _(fill in)_
+- Play in the browser (no account needed): https://vivekyarra.github.io/maze/
 - Demo post: `https://www.reddit.com/r/TrustMeMaze/comments/…` _(fill in — created from the mod menu: "Trust Me: create demo maze post")_
 
 > **Judges:** open the demo post → **ENTER**. Trust a stranger or your own eyes. After your 3 lives, **Become a Ghost** to see the truth and leave whispers for the next player.
 
 ## Inspiration
-Every daily puzzle asks *"can you solve it?"*. We wanted one that asks *"who do you believe?"*. The best moments on Reddit are strangers helping strangers — and strangers trolling strangers. Trust Me turns that into a 3-minute game: a maze where every trap is disguised as something else, and the only help comes from ghosts — real Redditors who already used up their lives, can see the truth, and may be telling it… or conning you.
+Every daily puzzle asks *"can you solve it?"*. We wanted one that asks *"who do you believe?"*. The best moments on Reddit are strangers helping strangers — and strangers trolling strangers. Trust Me turns that into a 90-second game: a maze where every trap is disguised as something else, and the only help comes from ghosts — real Redditors who already used up their lives, can see the truth, and may be telling it… or conning you.
 
 ## What it does
-- **One maze a day, the same for everyone.** A new post appears at 00:01 UTC with a freshly generated 13×13 maze ("The Crooked Mile", "The Liar's Walk"…).
+- **One maze a day, the same for everyone.** A new post appears at 00:01 UTC with a freshly generated 11×11 maze ("The Crooked Mile", "The Liar's Walk"…).
 - **Three traps, two moves.** 🔥 Fire and ⚫ Holes need a **jump** (swipe up). 🌿 Thorns need a **roll** (swipe down). But half of the traps are wearing a disguise: a "fire" may really be thorns. There are no tells — disguised traps are pixel-identical.
 - **Ghost whispers.** Above every trap floats a speech bubble from a real Redditor: *"u/meera_k: it's thorns!"*. They know the truth. Do you trust them?
 - **3 lives = 3 attempts.** Die and the trap reveals its true form, and the bubble flips: *😈 u/meera_k conned you* or *😇 u/rahul saved you*. Your memory carries across your three attempts; the fastest escape goes on the daily leaderboard.
