@@ -1,4 +1,4 @@
-// Enforces the spec's bundle budgets: splash < 60 KB gz, game < 1.5 MB gz.
+// Enforces bundle budgets (gzip): splash < 30 KB, game < 300 KB — well inside the spec's 60 KB / 1.5 MB.
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
@@ -27,7 +27,8 @@ const graph = (entry) => {
   return [...seen];
 };
 
-const budgets = { 'splash.html': 60 * 1024, 'game.html': 1.5 * 1024 * 1024 };
+// Spec limits are 60 KB / 1.5 MB; these tighter budgets (≈1.5× today's size) catch regressions early.
+const budgets = { 'splash.html': 30 * 1024, 'game.html': 300 * 1024 };
 let failed = false;
 for (const [entry, limit] of Object.entries(budgets)) {
   if (!files.includes(entry)) continue;
