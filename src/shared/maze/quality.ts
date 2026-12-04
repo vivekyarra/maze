@@ -47,6 +47,18 @@ export type MazeMetrics = {
    * thing a player sees is this corridor). Infinity when the maze carries no `startDir`.
    */
   startRun: number;
+  /**
+   * Route index of the cell where the shortest route first changes direction (= pathLength when it
+   * never turns). Everything up to and including this cell is the opening straight run.
+   */
+  firstTurnIndex: number;
+  /** Steps from that first turn to the first on-path trap (firstTrapIndex - firstTurnIndex). */
+  firstTrapAfterTurn: number;
+  /**
+   * Traps inside the opening corridor: any cell in a straight line from the entrance (every open
+   * direction, all the way to the wall). Must be 0: no trap is met or seen before the first turn.
+   */
+  openingTraps: number;
 };
 
 export type QualityLimits = {
@@ -58,6 +70,8 @@ export type QualityLimits = {
   minOnPathShare: number;
   minFirstTrapIndex: number;
   maxFirstTrapIndex: number;
+  /** The first on-path trap comes at most this many steps after the route's first turn. */
+  maxFirstTrapAfterTurn: number;
   /** Consecutive on-path traps must be at least this many steps apart. */
   minTrapGap: number;
   maxTrapGap: number;
@@ -90,7 +104,9 @@ const DAILY = {
   minPathLength: 28,
   maxPathLength: 56,
   minFirstTrapIndex: 4,
-  maxFirstTrapIndex: 8,
+  // Absolute cap; the binding rule is "after the first turn, within maxFirstTrapAfterTurn steps".
+  maxFirstTrapIndex: 12,
+  maxFirstTrapAfterTurn: 6,
   maxTrapGap: 12,
 } as const;
 
@@ -111,6 +127,7 @@ export const qualityLimits = (size: number = GRID_SIZE): QualityLimits => {
     minOnPathShare: 0.7,
     minFirstTrapIndex: DAILY.minFirstTrapIndex,
     maxFirstTrapIndex: Math.max(6, Math.round(DAILY.maxFirstTrapIndex * side)),
+    maxFirstTrapAfterTurn: DAILY.maxFirstTrapAfterTurn,
     minTrapGap: 3,
     maxTrapGap: Math.max(8, Math.round(DAILY.maxTrapGap * side)),
     minTrapDistance: 3,
@@ -194,13 +211,52 @@ export const straightRun = (
   let n = 0;
   let cx = x;
   let cy = y;
-  while (n < m.size && ((m.open[idxOf(m.size, cx, cy)] ?? 0) & (1 << d)) !== 0) {
+  while (
+    n < m.size &&
+    ((m.open[idxOf(m.size, cx, cy)] ?? 0) & (1 << d)) !== 0
+  ) {
     cx += DX[d] ?? 0;
     cy += DY[d] ?? 0;
     if (cx < 0 || cy < 0 || cx >= m.size || cy >= m.size) break;
     n++;
   }
   return n;
+};
+
+/**
+ * The opening corridor: the entrance cell plus every cell in a straight line from it (each open
+ * direction, up to the first wall). It contains the route's whole opening straight run including the
+ * cell of its first turn, and everything a player can see or reach before turning. Always trap-free.
+ */
+export const openingCells = (m: {
+  size: number;
+  open: readonly number[];
+  start: { x: number; y: number };
+}): Set<number> => {
+  const cells = new Set<number>([idxOf(m.size, m.start.x, m.start.y)]);
+  for (const d of DIRS) {
+    const run = straightRun(m, m.start.x, m.start.y, d);
+    for (let k = 1; k <= run; k++)
+      cells.add(
+        idxOf(
+          m.size,
+          m.start.x + k * (DX[d] ?? 0),
+          m.start.y + k * (DY[d] ?? 0)
+        )
+      );
+  }
+  return cells;
+};
+
+/** Index (in `route`) of the cell where the route first changes direction; the last index if never. */
+export const firstTurnIndex = (route: readonly number[]): number => {
+  for (let i = 2; i < route.length; i++) {
+    const a = route[i - 2] ?? 0;
+    const b = route[i - 1] ?? 0;
+    const c = route[i] ?? 0;
+    if (b - a !== c - b) return i - 1;
+  }
+  return Math.max(0, route.length - 1);
 };
 
 /** The cells (indices) of one shortest start -> exit route, start first. */
@@ -280,6 +336,10 @@ export const measureMaze = (m: QualityMaze): MazeMetrics => {
     minStartDistance = Math.min(minStartDistance, fromStart[c] ?? 0);
   }
 
+  const opening = openingCells(m);
+  const turnAt = firstTurnIndex(route);
+  const firstTrapIndex = pathTrapIndices[0] ?? -1;
+
   return {
     pathLength,
     pathTurns,
@@ -287,7 +347,7 @@ export const measureMaze = (m: QualityMaze): MazeMetrics => {
     trapCount: m.traps.length,
     trapsOnPath: pathTrapIndices.length,
     pathTrapIndices,
-    firstTrapIndex: pathTrapIndices[0] ?? -1,
+    firstTrapIndex,
     minTrapGap,
     maxTrapGap,
     minTrapDistance,
@@ -299,12 +359,16 @@ export const measureMaze = (m: QualityMaze): MazeMetrics => {
       m.startDir === undefined
         ? Infinity
         : straightRun(m, m.start.x, m.start.y, m.startDir),
+    firstTurnIndex: turnAt,
+    firstTrapAfterTurn: firstTrapIndex < 0 ? -1 : firstTrapIndex - turnAt,
+    openingTraps: trapCells.filter((c) => opening.has(c)).length,
   };
 };
 
 /**
  * The quality gate. Hard rules (any failure => not ok): trap count/parity, straight corridor cells with a
- * straight approach on both sides, >= 70% on the shortest route, spacing, first-trap pacing, route length.
+ * straight approach on both sides, >= 70% on the shortest route, spacing, first-trap pacing, route length,
+ * and a trap-free opening corridor (no trap before the route's first turn, the first one soon after it).
  * `penalty` also rewards 2-cell approaches and even spacing so the best candidate can be chosen.
  */
 export const scoreMaze = (
@@ -346,6 +410,15 @@ export const scoreMaze = (
     metrics.firstTrapIndex >= limits.minFirstTrapIndex &&
       metrics.firstTrapIndex <= limits.maxFirstTrapIndex,
     `first trap at step ${metrics.firstTrapIndex}`
+  );
+  hard(
+    metrics.openingTraps === 0,
+    `${metrics.openingTraps} traps in the opening corridor (before the first turn)`
+  );
+  hard(
+    metrics.firstTrapIndex > metrics.firstTurnIndex &&
+      metrics.firstTrapAfterTurn <= limits.maxFirstTrapAfterTurn,
+    `first trap at step ${metrics.firstTrapIndex} is not within ${limits.maxFirstTrapAfterTurn} steps after the first turn (step ${metrics.firstTurnIndex})`
   );
   hard(
     metrics.minTrapGap >= limits.minTrapGap,
