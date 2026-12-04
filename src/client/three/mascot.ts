@@ -378,9 +378,10 @@ export const createMascot = (): Mascot => {
     const vu = v * CELL; // units/s
     moveAmt = lerp(moveAmt, clamp(v / 0.9, 0, 1), damp(14, dt));
     runAmt = lerp(runAmt, clamp((v - WALK_SPEED) / (RUN_SPEED - WALK_SPEED), 0, 1), damp(8, dt));
-    // a brisk jog that opens into a bounding run with real air time (cadence ~7-8 footfalls/s, not a blur)
-    const stride = lerp(1.6, 2.6, runAmt); // units per full cycle (2 steps)
-    const beta = lerp(0.4, 0.26, runAmt); // stance fraction
+    // a springy jog (6.8 footfalls/s) that opens into a bounding run with real air time (7.6/s):
+    // long strides keep the cadence readable at Pebble's ground speed instead of a blur of feet
+    const stride = lerp(2.2, 3.6, runAmt); // units per full cycle (2 steps)
+    const beta = lerp(0.36, 0.25, runAmt); // stance fraction per foot (< 0.5: both feet leave the ground)
     const prevPhase = phase;
     phase = (phase + (vu * dt) / stride) % 1;
     // footfalls at phase 0 and 0.5
@@ -389,7 +390,7 @@ export const createMascot = (): Mascot => {
       emit('step', clamp(v / RUN_SPEED, 0.3, 1));
     }
     const L = beta * stride;
-    const lift = lerp(0.1, 0.17, runAmt);
+    const lift = lerp(0.11, 0.19, runAmt);
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
       const p = (phase + i * 0.5) % 1;
@@ -410,27 +411,32 @@ export const createMascot = (): Mascot => {
       const fp = footPos[i];
       if (fp) fp.set(side * HIP_X * lerp(1, 0.85, runAmt), FOOT_Y + y * moveAmt, -f * moveAmt);
     }
-    // body: bob synced to footfalls (low at contact, high mid-stance / flight)
-    const bobA = lerp(0.045, 0.1, runAmt) * moveAmt;
-    const bob = (0.5 - 0.5 * Math.cos(phase * Math.PI * 4)) * bobA;
+    // body: one arc per step, lowest as the planted foot passes under him (he loads the leg),
+    // highest in the middle of the flight between footfalls
+    const bobA = lerp(0.055, 0.12, runAmt) * moveAmt;
+    const stepU = phase - beta / 2;
+    const bob = (0.5 - 0.5 * Math.cos(stepU * Math.PI * 4)) * bobA;
     const accel = dt > 0 ? (v - prevSpeed) / dt : 0;
     prevSpeed = v;
     hips.position.y = HIP_Y + bob - 0.02 * runAmt * moveAmt;
-    hips.rotation.z = Math.sin(phase * Math.PI * 2) * 0.09 * moveAmt * (1 - 0.5 * runAmt) + clamp(pose.yawRate * 0.045, -0.22, 0.22);
-    hips.rotation.y = Math.sin(phase * Math.PI * 2) * 0.1 * moveAmt;
-    hips.rotation.x = -(0.05 * moveAmt + 0.2 * runAmt * moveAmt) - clamp(accel * 0.012, -0.12, 0.12);
+    // weight shifts over the planted foot (left foot = phase 0), shoulders counter-rotate
+    const sway = Math.cos(stepU * Math.PI * 2);
+    hips.rotation.z = -sway * 0.07 * moveAmt * (1 - 0.5 * runAmt) + clamp(pose.yawRate * 0.045, -0.24, 0.24);
+    hips.rotation.y = Math.sin(stepU * Math.PI * 2) * 0.1 * moveAmt;
+    hips.rotation.x = -(0.06 * moveAmt + 0.22 * runAmt * moveAmt) - clamp(accel * 0.012, -0.14, 0.14);
     torso.rotation.y = -hips.rotation.y * 0.6;
-    // arms swing opposite to legs with lag
-    const swing = Math.sin(phase * Math.PI * 2) * lerp(0.8, 1.05, runAmt) * moveAmt;
-    const lagged = spring(armLag, swing, 260, 18, dt);
+    // arms swing opposite to the legs: the left arm is furthest back as the left foot lands in
+    // front. A stiff spring keeps the swing crisp at this cadence (a soft one lags half a step behind).
+    const swing = -Math.sin(stepU * Math.PI * 2) * lerp(0.75, 1.1, runAmt) * moveAmt;
+    const lagged = spring(armLag, swing, 1500, 46, dt);
     const al = arms[0];
     const ar = arms[1];
     if (al && ar) {
       al.rotation.x = -lagged + 0.35 * runAmt * moveAmt;
       ar.rotation.x = lagged + 0.35 * runAmt * moveAmt;
       // wings also lift outward on each step so the swing reads from behind
-      const stepLift = moveAmt * (1 - runAmt) * (0.12 + 0.12 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 4)));
-      const flap = runAmt * moveAmt * (0.3 + 0.12 * Math.sin(phase * Math.PI * 4)) + stepLift;
+      const stepLift = moveAmt * (1 - runAmt) * (0.12 + 0.12 * (0.5 - 0.5 * Math.cos(stepU * Math.PI * 4)));
+      const flap = runAmt * moveAmt * (0.3 + 0.12 * Math.sin(stepU * Math.PI * 4)) + stepLift;
       al.rotation.z = -flap;
       ar.rotation.z = flap;
     }
@@ -716,7 +722,7 @@ export const createMascot = (): Mascot => {
       } else {
         const a = clamp((t - snag) / 0.7, 0, 1);
         const e = 1 - Math.pow(1 - a, 2);
-        rig.position.z = -0.15 + e * 0.8;
+        rig.position.z = -0.15 + e * 0.42;
         rig.rotation.x = e * (Math.PI * 2 + Math.PI / 2);
         rig.position.y = Math.sin(a * Math.PI) * 0.5 + e * 0.32;
         for (let i = 0; i < arms.length; i++) {

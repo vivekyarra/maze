@@ -45,9 +45,9 @@ export type CameraRig = {
   debug: () => { dist: number; pitch: number; height: number };
 };
 
-export const BACK = 4.3;
-export const CAM_HEIGHT = 2.1;
-const LOOK_AHEAD = 4.8;
+export const BACK = 4.0;
+export const CAM_HEIGHT = 2.0;
+const LOOK_AHEAD = 4.5;
 const LOOK_Y = 1.0;
 const DEG = Math.PI / 180;
 /** Downward tilt of the open-corridor follow shot. */
@@ -57,10 +57,10 @@ const PITCH_MAX = 31 * DEG;
 /** ...and always keep the horizon this far inside the top of the frame (never a shot of the grass). */
 const HORIZON_MARGIN = 6 * DEG;
 /** Pebble's body centre sits at most this fraction of the half-frame below the middle. */
-const FRAME_K = 0.6;
+const FRAME_K = 0.55;
 /** The camera never comes closer to Pebble than this (it would be inside his head). */
 const MIN_DIST = 0.95;
-const FRONT_MAX = 6.8;
+const FRONT_MAX = 6.4;
 const HERO_BACK = 2.5;
 const HERO_H = 1.0;
 /** Over-the-shoulder lateral offset (units, to the right). */
@@ -95,7 +95,7 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     for (let d = 0.3; d <= want; d += step) {
       // near Pebble the ray only has to clear the wall; further out it must leave room for his body
       // (so a corner post never slices him in half)
-      if (!grid.pointFree(x + bx * d, z + bz * d, d < 0.9 ? 0.18 : 0.3)) return Math.max(0.35, d - step);
+      if (!grid.pointFree(x + bx * d, z + bz * d, d < 0.9 ? 0.18 : 0.21)) return Math.max(0.35, d - step);
     }
     return want;
   };

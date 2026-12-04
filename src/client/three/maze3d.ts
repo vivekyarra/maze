@@ -444,7 +444,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   addWind(grassMat, wind, 0.5, 'grass-wind', 1);
   const half = CELL / 2 - WALL_T / 2;
   const tint = new Color();
-  const PER_CELL = 74;
+  const PER_CELL = 62;
   const BLOCK = 3;
   type Spot = { x: number; z: number; s: number; yaw: number; c: number };
   type GrassChunk = { mesh: InstancedMesh; total: number; cx: number; cz: number; r: number };
@@ -771,7 +771,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
       const show = d < far;
       c.mesh.visible = show;
       if (!show) continue;
-      const t = Math.min(1, Math.max(0, (d - 9) / 22));
+      const t = Math.min(1, Math.max(0, (d - 8) / 20));
       const lod = 1 - 0.6 * t * t * (3 - 2 * t);
       c.mesh.count = Math.max(1, Math.min(c.total, Math.ceil(c.total * grassDensity * lod)));
     }

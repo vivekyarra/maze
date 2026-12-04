@@ -70,8 +70,8 @@ export const GHOST: Palette = {
   sun: '#e2ecff',
 };
 
-export const FOG_NEAR = 14;
-export const FOG_FAR = 44;
+export const FOG_NEAR = 12.5;
+export const FOG_FAR = 40;
 /** Direction the sun light comes from (normalised in code). */
 const SUN_DIR = new Vector3(-0.27, 0.925, 0.27).normalize();
 const SUN_INTENSITY = 3.3;
@@ -293,10 +293,10 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
   sun.shadow.normalBias = 0.03;
   sun.shadow.radius = 3;
   const sc = sun.shadow.camera;
-  sc.left = -14;
-  sc.right = 14;
-  sc.top = 14;
-  sc.bottom = -14;
+  sc.left = -12.5;
+  sc.right = 12.5;
+  sc.top = 12.5;
+  sc.bottom = -12.5;
   sc.near = 1;
   sc.far = 50;
   scene.add(sun);
@@ -383,7 +383,7 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
   let shadowAge = 0;
   const followShadow = (x: number, z: number, casterMoved = true): void => {
     // snap to shadow texels to avoid shimmering while moving
-    const texel = 28 / shadowSize;
+    const texel = 25 / shadowSize;
     const sx = Math.round(x / texel) * texel;
     const sz = Math.round(z / texel) * texel;
     // the walls never move: redraw the map when the frustum steps or a caster (Pebble, a trap

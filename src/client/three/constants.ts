@@ -2,10 +2,10 @@
 import type { Dir } from '../../shared/maze/types';
 
 /** World units per grid cell. Cell (x, y) is centred at (x * CELL, 0, y * CELL). */
-export const CELL = 3.4;
+export const CELL = 3.0;
 /** Wall thickness / height (walls are taller than the camera so you only see the corridor ahead). */
 export const WALL_T = 0.46;
-export const WALL_H = 5.2;
+export const WALL_H = 5.0;
 /**
  * Trap / prop scale relative to the corridor the props were first modelled for (2.24 units wall to
  * wall): halfway between 1 and the full width ratio, so traps grow with the corridor without
@@ -13,7 +13,7 @@ export const WALL_H = 5.2;
  */
 export const PROP_K = 1 + ((CELL - WALL_T) / 2.24 - 1) * 0.5;
 /** Height at which bubbles float above traps. */
-export const BUBBLE_Y = 2.2;
+export const BUBBLE_Y = 2.15;
 
 export const DIRS: readonly Dir[] = [0, 1, 2, 3];
 /** Normalises any integer to a Dir without type casts. */

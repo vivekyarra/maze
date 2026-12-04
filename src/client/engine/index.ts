@@ -65,7 +65,6 @@ export type EngineDebug = {
   step: (dt: number, n?: number) => void;
   /** Follow camera: distance behind Pebble, downward pitch (rad), height, world position. */
   camera: () => { dist: number; pitch: number; height: number; x: number; y: number; z: number };
-  programs: () => string[];
   /** Pin the camera at [x, y, z] looking at [lx, ly, lz] (A/B stills); null releases it. */
   pose: (p: readonly number[] | null) => void;
   /** Gait probe: world position of each foot (x, y, z) and whether it is planted. */
@@ -167,7 +166,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   const trailZ = new Float32Array(TRAIL_N);
   let trailHead = 0; // next write slot
   let trailLen = 0;
-  const TRAIL_BACK = 3.8;
+  const TRAIL_BACK = 3.5;
   const NO_YAW = Number.NaN;
   /** True when the camera could sit anywhere on the straight line from Pebble to (bx, bz). */
   const rayFree = (bx: number, bz: number): boolean => {
@@ -178,7 +177,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const steps = Math.max(1, Math.ceil(len / 0.14));
     for (let i = 2; i <= steps; i++) {
       const f = i / steps;
-      if (!grid.pointFree(mpos.x + dx * f, mpos.z + dz * f, 0.3)) return false;
+      if (!grid.pointFree(mpos.x + dx * f, mpos.z + dz * f, 0.21)) return false;
     }
     return true;
   };
@@ -676,7 +675,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const orbit = reduced ? 0 : Math.sin(clamp((t - 0.5) / (total - 0.5), 0, 1) * Math.PI * 0.5) * 0.35;
     res.yaw = exitYaw + orbit;
     // distances are measured from the exit cell centre (see frame())
-    res.back = lerp(BACK, 3.3, clamp(t / 0.8, 0, 1));
+    res.back = lerp(BACK, 3.1, clamp(t / 0.8, 0, 1));
     res.look = lerp(2.2, 0.6, clamp((t - 0.4) / 0.6, 0, 1));
     if (!escape.done && t >= total) {
       escape.done = true;
@@ -1099,7 +1098,6 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     pose: (p) => {
       debugPose = p;
     },
-    programs: () => (renderer.info.programs ?? []).map((g) => `${g.name}|${g.usedTimes}|${g.cacheKey.replace(/,/g, ";").slice(0, 70)}`),
     feet: () => mascot.feetWorld(),
     info: () => ({
       calls: renderer.info.render.calls,
