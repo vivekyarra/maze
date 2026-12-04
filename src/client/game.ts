@@ -1,4 +1,5 @@
-import { MASCOT_NAME } from '../shared/rules';
+import { createEngine } from './engine';
+import { startGame } from './ui/app';
 
-const app = document.getElementById('app');
-if (app) app.textContent = `${MASCOT_NAME} is getting ready…`;
+const root = document.getElementById('app');
+if (root) void startGame(root, createEngine);

@@ -1,0 +1,374 @@
+@import './ui/tokens.css';
+
+:root {
+  --sky-a: #3f9fe8;
+  --sky-b: #c4e7fb;
+  --sun: #fff6c9;
+  --cloud: rgba(255, 255, 255, 0.94);
+  --wall-a: #adb0aa;
+  --wall-b: #878c86;
+  --wall-c: #5d655f;
+  --wall-far: #9db4c6;
+  --wall-cap: #7b7f80;
+  --seam: rgba(38, 40, 44, 0.2);
+  --crack: rgba(38, 40, 44, 0.45);
+  --stain: #3c463b;
+  --pillar: #9a9e99;
+  --pillar-edge: #63676a;
+  --ivy-a: #17451f;
+  --ivy-b: #23642c;
+  --ivy-c: #3d8a39;
+  --grass-a: #7fd24c;
+  --grass-b: #46a034;
+  --grass-hi: #a2e45f;
+  --grass-lo: #348428;
+  --stars: 0;
+  --page: #46a034;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --sky-a: #0d1636;
+    --sky-b: #3a5290;
+    --sun: #f3efd9;
+    --cloud: rgba(190, 205, 240, 0.16);
+    --wall-a: #6c7077;
+    --wall-b: #4d5158;
+    --wall-c: #363a40;
+    --wall-far: #27375c;
+    --wall-cap: #3f4247;
+    --seam: rgba(8, 8, 12, 0.32);
+    --crack: rgba(8, 8, 12, 0.55);
+    --stain: #1f2622;
+    --pillar: #5d6168;
+    --pillar-edge: #2c2f34;
+    --ivy-a: #10361a;
+    --ivy-b: #1a4d24;
+    --ivy-c: #2a682f;
+    --grass-a: #3d7c2d;
+    --grass-b: #22531e;
+    --grass-hi: #55963a;
+    --grass-lo: #173f15;
+    --stars: 1;
+    --page: #22531e;
+  }
+}
+
+body {
+  background: var(--page);
+}
+
+.splash {
+  position: relative;
+  height: 100vh;
+  height: 100dvh;
+  width: 100%;
+  overflow: hidden;
+  background: var(--page);
+}
+
+.scene-wrap {
+  position: absolute;
+  inset: 0;
+}
+.scene {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.scene .stars {
+  opacity: var(--stars);
+}
+.arch-glow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: glow 3.2s ease-in-out infinite;
+}
+@keyframes glow {
+  50% {
+    opacity: 0.6;
+    transform: scale(0.93);
+  }
+}
+.hero {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: hop 2.8s var(--ease-out) infinite;
+}
+@keyframes hop {
+  0%,
+  62%,
+  100% {
+    transform: none;
+  }
+  70% {
+    transform: scale(1.06, 0.92);
+  }
+  80% {
+    transform: translateY(-13px) scale(0.97, 1.04);
+  }
+  90% {
+    transform: scale(1.04, 0.95);
+  }
+}
+.failed .hero,
+.out .hero {
+  animation: float 3s ease-in-out infinite;
+}
+.failed .hero {
+  animation: none;
+}
+@keyframes float {
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+/* ---------- top: HUD bar, logo, maze name ---------- */
+.top {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: max(8px, var(--safe-t)) max(8px, var(--safe-r)) 0 max(8px, var(--safe-l));
+}
+.bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.bar > :first-child,
+.bar > :last-child {
+  flex: none;
+}
+.bar .heart {
+  --hs: 22px;
+}
+.bar-pad {
+  width: 60px;
+}
+.date {
+  background: var(--ink);
+  color: var(--cream);
+  box-shadow: none;
+  font-size: 15px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.logo {
+  margin: 4px 0 0;
+  display: flex;
+  gap: 0.2em;
+  align-items: baseline;
+  font-weight: 700;
+  font-size: clamp(50px, 16.5vw, 72px);
+  line-height: 0.92;
+  letter-spacing: 0.01em;
+  color: var(--cream);
+  -webkit-text-stroke: 0.2em var(--ink);
+  paint-order: stroke fill;
+  text-shadow: 0 0.09em 0 var(--ink);
+  animation: logo-in 0.6s var(--spring) both;
+}
+.logo .w2 {
+  color: var(--sun);
+  display: inline-block;
+  transform: rotate(-7deg) translateY(-0.03em);
+}
+@keyframes logo-in {
+  from {
+    transform: scale(0.7);
+    opacity: 0;
+  }
+}
+.name-row {
+  margin-top: 5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.maze-name {
+  font-size: 15px;
+  color: var(--cream);
+  background: rgba(30, 27, 24, 0.82);
+  border-radius: 999px;
+  padding: 3px 12px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.name-row .chip {
+  min-height: 26px;
+  font-size: 14px;
+  box-shadow: none;
+  border-width: 2px;
+  padding: 1px 9px 1px 4px;
+}
+.name-row .chip .i {
+  width: 18px;
+  height: 18px;
+}
+
+/* ---------- wall plaques: runners in / escaped ---------- */
+.plaque {
+  position: absolute;
+  z-index: 1;
+  top: 43%;
+  width: 56px;
+  padding: 5px 4px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  border-radius: 14px;
+  border: 2.5px solid var(--ink);
+  background: var(--cream);
+  box-shadow: 0 3px 0 var(--ink);
+  font-size: 16px;
+  line-height: 1.1;
+  animation: plaque-in 0.5s var(--spring) 0.15s both;
+}
+.plaque::before {
+  /* the nail */
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  margin-left: -2.5px;
+  border-radius: 50%;
+  background: var(--ink);
+  opacity: 0.35;
+}
+.plaque .i {
+  width: 30px;
+  height: 30px;
+  margin-top: 4px;
+}
+.plaque.l {
+  left: max(5px, calc(50% - 168px));
+  rotate: -4deg;
+}
+.plaque.r {
+  right: max(5px, calc(50% - 168px));
+  rotate: 4deg;
+  animation-delay: 0.25s;
+}
+@keyframes plaque-in {
+  from {
+    transform: scale(0.4) translateY(-20px);
+    opacity: 0;
+  }
+}
+.fail {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 34%;
+  width: 64px;
+  height: 64px;
+  margin-left: 26px;
+  padding: 10px;
+  border-radius: 50%;
+  background: var(--cream);
+  border: var(--bw) solid var(--ink);
+  box-shadow: var(--drop);
+  animation: plaque-in 0.4s var(--spring) both;
+}
+.fail .i {
+  width: 100%;
+  height: 100%;
+}
+
+/* ---------- bottom dock: saviour · PLAY · con artist ---------- */
+.dock {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 max(6px, var(--safe-r)) max(12px, var(--safe-b)) max(6px, var(--safe-l));
+}
+.dock > .medal,
+.dock > .dock-pad {
+  flex: 1 1 0;
+  max-width: 190px;
+}
+.dock .cta {
+  --s: clamp(92px, 20vw, 108px);
+  margin-bottom: 4px;
+}
+.cta.wait {
+  --bg: var(--cream-2);
+}
+.dock .medal {
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  align-items: center;
+  animation: plaque-in 0.5s var(--spring) 0.3s both;
+}
+.dock .medal .who {
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13px;
+  min-height: 48px;
+}
+.dock .medal .who .nm {
+  max-width: 100%;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 2.5px solid var(--ink);
+  background: var(--tone);
+  box-shadow: 0 3px 0 var(--ink);
+}
+.dock .medal .av {
+  --a: 46px;
+  margin-top: 16px;
+  filter: drop-shadow(0 3px 0 var(--ink));
+}
+.dock .medal .n {
+  position: absolute;
+  top: 40px;
+  left: calc(50% + 12px);
+  right: auto;
+  font-size: 12px;
+  border: 2px solid var(--cream);
+}
+.dock .medal.none .ghosted {
+  width: 44px;
+  height: 44px;
+  margin-top: 16px;
+  background: rgba(255, 246, 227, 0.55);
+}
+
+@media (min-width: 540px) {
+  .dock {
+    gap: 18px;
+  }
+  .plaque {
+    width: 64px;
+    font-size: 18px;
+  }
+  .plaque.l {
+    left: calc(50% - 190px);
+  }
+  .plaque.r {
+    right: calc(50% - 190px);
+  }
+  .maze-name {
+    font-size: 17px;
+  }
+}
