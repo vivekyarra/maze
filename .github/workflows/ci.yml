@@ -23,7 +23,7 @@ jobs:
       - name: Validate devvit.json
         run: npm run validate:config
       - name: Type check
-        run: npm run test:types
+        run: npm run test:types && npm run test:local
       - name: Lint
         run: npm run lint
       - name: Unit tests

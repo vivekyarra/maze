@@ -14,7 +14,13 @@ export const turnRight = (d: Dir): Dir => ((d + 1) % 4) as Dir;
 export type Cell = { x: number; y: number };
 
 /** Full trap, server only. */
-export type Trap = { id: number; x: number; y: number; looks: TrapType; real: TrapType };
+export type Trap = {
+  id: number;
+  x: number;
+  y: number;
+  looks: TrapType;
+  real: TrapType;
+};
 /** What a runner client may know about a trap. */
 export type RunnerTrap = { id: number; x: number; y: number; looks: TrapType };
 
@@ -49,5 +55,8 @@ export const toRunnerMaze = (m: MazeFull): RunnerMaze => ({
   traps: m.traps.map(({ id, x, y, looks }) => ({ id, x, y, looks })),
 });
 
-export const isOpen = (m: { size: number; open: number[] }, c: Cell, d: Dir): boolean =>
-  ((m.open[c.y * m.size + c.x] ?? 0) & (1 << d)) !== 0;
+export const isOpen = (
+  m: { size: number; open: number[] },
+  c: Cell,
+  d: Dir
+): boolean => ((m.open[c.y * m.size + c.x] ?? 0) & (1 << d)) !== 0;

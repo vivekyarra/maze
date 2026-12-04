@@ -1,0 +1,388 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  MAX_GENERATION_TRIES,
+  buildCandidate,
+  candidateSeed,
+  generateMaze,
+} from '../../shared/maze/generate';
+import {
+  measureMaze,
+  qualityLimits,
+  scoreMaze,
+  straightApproach,
+} from '../../shared/maze/quality';
+import { Rng, hashString } from '../../shared/maze/rng';
+import { DX, DY, isOpen, type Dir } from '../../shared/maze/types';
+import {
+  distancesFrom,
+  houseClaim,
+  minPossibleMs,
+  validatePath,
+} from '../../shared/maze/validate';
+import {
+  GRID_SIZE,
+  MAX_TRAPS,
+  MIN_TRAPS,
+  RUN_SPEED,
+  isMeaningfulDisguise,
+} from '../../shared/rules';
+import { shortestPath } from './testkit';
+
+const SEEDS = Array.from({ length: 200 }, (_, i) => `seed-${i}`);
+const DIRS: Dir[] = [0, 1, 2, 3];
+const NS = 5;
+const EW = 10;
+
+describe('rng', () => {
+  it('is deterministic per seed and differs across seeds', () => {
+    const a = new Rng('x');
+    const b = new Rng('x');
+    const c = new Rng('y');
+    const sa = Array.from({ length: 10 }, () => a.next());
+    assert.deepEqual(
+      sa,
+      Array.from({ length: 10 }, () => b.next())
+    );
+    assert.notDeepEqual(
+      sa,
+      Array.from({ length: 10 }, () => c.next())
+    );
+    assert.equal(hashString('abc'), hashString('abc'));
+    assert.ok(sa.every((v) => v >= 0 && v < 1));
+  });
+
+  it('shuffle keeps elements, int stays in range', () => {
+    const rng = new Rng(7);
+    const items = [1, 2, 3, 4, 5, 6];
+    assert.deepEqual(rng.shuffle(items).sort(), items);
+    for (let i = 0; i < 200; i++) assert.ok(rng.int(5) < 5);
+  });
+});
+
+describe('generateMaze', () => {
+  it('is deterministic', () => {
+    assert.deepEqual(generateMaze('daily-1'), generateMaze('daily-1'));
+    assert.notDeepEqual(
+      generateMaze('daily-1').open,
+      generateMaze('daily-2').open
+    );
+  });
+
+  it('builds a GRID_SIZE solvable maze with an outer-wall entrance and exit', () => {
+    for (const seed of SEEDS) {
+      const m = generateMaze(seed);
+      assert.equal(m.size, GRID_SIZE);
+      assert.equal(m.open.length, GRID_SIZE * GRID_SIZE);
+      assert.deepEqual(m.start, { x: 0, y: GRID_SIZE - 1 });
+      assert.deepEqual(m.exit, { x: GRID_SIZE - 1, y: 0 });
+      assert.equal(m.entranceDir, 2);
+      assert.equal(m.exitDir, 0);
+      assert.ok(m.startDir === 0 || m.startDir === 1);
+      assert.ok(isOpen(m, m.start, m.startDir));
+      const dist = distancesFrom(m, m.start);
+      assert.ok(
+        dist.every((d) => d >= 0),
+        'every cell reachable'
+      );
+      assert.ok((dist[m.exit.y * m.size + m.exit.x] ?? -1) > 0);
+      // Outer walls stay closed: no bit points outside the grid.
+      for (let y = 0; y < m.size; y++) {
+        for (let x = 0; x < m.size; x++) {
+          for (const d of DIRS) {
+            if (!isOpen(m, { x, y }, d)) continue;
+            const nx = x + (DX[d] ?? 0);
+            const ny = y + (DY[d] ?? 0);
+            assert.ok(nx >= 0 && ny >= 0 && nx < m.size && ny < m.size);
+          }
+        }
+      }
+    }
+  });
+
+  it('has 2-4 loops and never an open 2x2 block', () => {
+    for (const seed of SEEDS) {
+      const m = generateMaze(seed);
+      let edges = 0;
+      for (let y = 0; y < m.size; y++) {
+        for (let x = 0; x < m.size; x++) {
+          if (isOpen(m, { x, y }, 1)) edges++;
+          if (isOpen(m, { x, y }, 2)) edges++;
+          if (x + 1 < m.size && y + 1 < m.size) {
+            const open2x2 =
+              isOpen(m, { x, y }, 1) &&
+              isOpen(m, { x, y }, 2) &&
+              isOpen(m, { x: x + 1, y }, 2) &&
+              isOpen(m, { x, y: y + 1 }, 1);
+            assert.ok(!open2x2, `open 2x2 at ${x},${y} (${seed})`);
+          }
+        }
+      }
+      const loops = edges - (m.size * m.size - 1);
+      assert.ok(loops >= 2 && loops <= 4, `loops=${loops} (${seed})`);
+    }
+  });
+
+  it('places traps by the rules', () => {
+    let both2 = 0;
+    let total = 0;
+    for (const seed of SEEDS) {
+      const m = generateMaze(seed);
+      const n = m.traps.length;
+      assert.ok(
+        n % 2 === 0 && n >= MIN_TRAPS && n <= MAX_TRAPS,
+        `trap count ${n}`
+      );
+      const dist = distancesFrom(m, m.start);
+      const distExit = distancesFrom(m, m.exit);
+      const total0 = dist[m.exit.y * m.size + m.exit.x] ?? 0;
+      const onPathAt: number[] = [];
+      m.traps.forEach((t, i) => {
+        assert.equal(t.id, i);
+        const cell = t.y * m.size + t.x;
+        const mask = m.open[cell];
+        assert.ok(mask === NS || mask === EW, 'straight corridor only');
+        assert.ok(
+          !(t.x === m.start.x && t.y === m.start.y) &&
+            !(t.x === m.exit.x && t.y === m.exit.y)
+        );
+        assert.ok((dist[cell] ?? 0) >= 3, 'BFS distance >= 3');
+        if ((dist[cell] ?? 0) + (distExit[cell] ?? 0) === total0)
+          onPathAt.push(dist[cell] ?? 0);
+        // Walking distance to every other trap >= 3 (never adjacent, 2 free cells between).
+        const from = distancesFrom(m, t);
+        for (const o of m.traps) {
+          if (o.id !== t.id)
+            assert.ok((from[o.y * m.size + o.x] ?? 0) >= 3, 'traps spaced');
+        }
+        // Both axis neighbours straight on the same axis: the 0.8-cell action window is a straight
+        // line whichever way the player approaches.
+        const [a, b] = straightApproach(m, cell);
+        assert.ok(
+          a >= 1 && b >= 1,
+          `trap ${t.id} approach ${a}/${b} (${seed})`
+        );
+        total++;
+        if (a >= 2 && b >= 2) both2++;
+      });
+      assert.ok(
+        onPathAt.length >= Math.ceil(n * 0.7),
+        `${onPathAt.length}/${n} on the shortest path`
+      );
+      onPathAt.sort((x, y) => x - y);
+      const first = onPathAt[0] ?? -1;
+      assert.ok(first >= 4 && first <= 8, `first trap at step ${first}`);
+      // ids are in walking order (by distance from the start)
+      const ds = m.traps.map((t) => dist[t.y * m.size + t.x] ?? 0);
+      assert.deepEqual(
+        ds,
+        [...ds].sort((x, y) => x - y)
+      );
+    }
+    assert.ok(both2 / total > 0.15, `2-cell approach share ${both2 / total}`);
+  });
+
+  it('disguises exactly half of the traps, only meaningfully, with no information in the look', () => {
+    let looksThorns = 0;
+    let looksThornsReal = 0;
+    let looksJump = 0;
+    let looksJumpRealThorns = 0;
+    for (const seed of SEEDS) {
+      const m = generateMaze(seed);
+      const disguised = m.traps.filter((t) => t.looks !== t.real);
+      assert.equal(disguised.length * 2, m.traps.length);
+      for (const t of disguised)
+        assert.ok(isMeaningfulDisguise(t.real, t.looks));
+      // fire <-> hole swaps never appear
+      assert.ok(
+        m.traps.every(
+          (t) => t.looks === t.real || isMeaningfulDisguise(t.real, t.looks)
+        )
+      );
+      for (const t of m.traps) {
+        if (t.looks === 'thorns') {
+          looksThorns++;
+          if (t.real === 'thorns') looksThornsReal++;
+        } else {
+          looksJump++;
+          if (t.real === 'thorns') looksJumpRealThorns++;
+        }
+      }
+    }
+    assert.equal(looksThornsReal / looksThorns, 0.5);
+    assert.equal(looksJumpRealThorns / looksJump, 0.5);
+  });
+
+  it('uses both fire and hole and gives each maze a name', () => {
+    const types = new Set(
+      SEEDS.flatMap((s) => generateMaze(s).traps.map((t) => t.real))
+    );
+    assert.deepEqual([...types].sort(), ['fire', 'hole', 'thorns']);
+    const m = generateMaze('named', { id: 'x', day: '2026-12-09' });
+    assert.match(m.name, /^The \S+ \S+$/);
+    assert.equal(m.day, '2026-12-09');
+    assert.equal(m.id, 'x');
+    assert.equal(m.theme, 'concrete-garden');
+  });
+});
+
+describe('validatePath / minPossibleMs / houseClaim', () => {
+  const maze = generateMaze('validate-me');
+  const path = shortestPath(maze);
+
+  it('accepts the shortest path and reports its traps', () => {
+    const r = validatePath(maze, path);
+    assert.equal(r.ok, true);
+    const expected = path.flatMap((c) =>
+      maze.traps.filter((t) => t.x === c.x && t.y === c.y).map((t) => t.id)
+    );
+    assert.deepEqual(r.trapIdsOnPath, expected);
+  });
+
+  it('rejects bad paths', () => {
+    assert.equal(validatePath(maze, []).ok, false);
+    assert.equal(
+      validatePath(maze, path.slice(1)).ok,
+      false,
+      'must start at the entrance'
+    );
+    assert.equal(
+      validatePath(maze, path.slice(0, -1)).ok,
+      false,
+      'must end at the exit'
+    );
+    const jump = [path[0] ?? maze.start, ...path.slice(2)];
+    assert.equal(validatePath(maze, jump).ok, false, 'skipping a cell');
+    const dup = [
+      path[0] ?? maze.start,
+      path[0] ?? maze.start,
+      ...path.slice(1),
+    ];
+    assert.equal(
+      validatePath(maze, dup).ok,
+      false,
+      'standing still is not a step'
+    );
+    assert.equal(
+      validatePath(maze, [{ x: 0.5, y: maze.start.y }, ...path.slice(1)]).ok,
+      false
+    );
+    // through a wall: find a closed side of the start region
+    for (let y = 0; y < maze.size; y++) {
+      for (let x = 0; x < maze.size - 1; x++) {
+        if (!isOpen(maze, { x, y }, 1)) {
+          const bad = [
+            ...path.slice(0, -1),
+            { x: maze.exit.x, y: maze.exit.y },
+          ];
+          assert.equal(
+            validatePath(maze, [
+              { x, y },
+              { x: x + 1, y },
+            ]).ok,
+            false
+          );
+          assert.ok(bad.length > 0);
+          return;
+        }
+      }
+    }
+  });
+
+  it('minPossibleMs follows run speed with ~15% slack', () => {
+    assert.equal(minPossibleMs(0), 0);
+    const ms = minPossibleMs(40);
+    assert.ok(ms < (40 / RUN_SPEED) * 1000);
+    assert.ok(ms > (40 / RUN_SPEED) * 1000 * 0.8);
+  });
+
+  it('house spirit is seeded, ~50% truthful, and its lies are meaningful', () => {
+    let truthful = 0;
+    let n = 0;
+    for (const seed of SEEDS) {
+      for (const t of generateMaze(seed).traps) {
+        const claim = houseClaim(seed, t);
+        assert.equal(claim, houseClaim(seed, t));
+        n++;
+        if (claim === t.real) truthful++;
+        else assert.ok(isMeaningfulDisguise(t.real, claim));
+      }
+    }
+    assert.ok(truthful / n > 0.45 && truthful / n < 0.55, `${truthful / n}`);
+  });
+});
+
+describe('maze quality gate', () => {
+  const limits = qualityLimits();
+
+  it('every generated daily maze passes the gate', () => {
+    const counts = new Map<number, number>();
+    for (const seed of SEEDS) {
+      const q = scoreMaze(generateMaze(seed));
+      assert.deepEqual(q.issues, [], seed);
+      assert.ok(q.ok);
+      const m = q.metrics;
+      assert.ok(m.pathLength >= limits.minPathLength);
+      assert.ok(m.pathLength <= limits.maxPathLength);
+      assert.ok(m.maxTrapGap <= limits.maxTrapGap);
+      counts.set(m.trapCount, (counts.get(m.trapCount) ?? 0) + 1);
+    }
+    // 10 traps is the typical case, 8 when 10 does not fit nicely.
+    assert.ok(
+      (counts.get(MAX_TRAPS) ?? 0) > SEEDS.length * 0.4,
+      String([...counts])
+    );
+  });
+
+  it('retries deterministically with seed:n until a candidate passes', () => {
+    assert.equal(candidateSeed('abc', 0), 'abc');
+    assert.equal(candidateSeed('abc', 3), 'abc:3');
+    let retried = 0;
+    for (const seed of SEEDS.slice(0, 60)) {
+      const m = generateMaze(seed);
+      // The first passing candidate is exactly the one generateMaze returns.
+      for (let n = 0; n < MAX_GENERATION_TRIES; n++) {
+        const c = buildCandidate(candidateSeed(seed, n));
+        if (c === null || !scoreMaze(c).ok) continue;
+        assert.deepEqual(c.open, m.open);
+        assert.deepEqual(c.traps, m.traps);
+        if (n > 0) retried++;
+        break;
+      }
+    }
+    assert.ok(retried > 0, 'some seeds need a retry (the gate is not a no-op)');
+  });
+
+  it('rejects weak mazes with readable reasons', () => {
+    const m = generateMaze('gate-check');
+    const fewer = scoreMaze({ ...m, traps: m.traps.slice(0, 4) });
+    assert.equal(fewer.ok, false);
+    assert.ok(fewer.issues.some((i) => i.startsWith('trap count')));
+    // Two traps in a row on the route => spacing failure.
+    const route = shortestPath(m);
+    const crowded = route.slice(4, 6).map((c, id) => ({ id, x: c.x, y: c.y }));
+    const q = scoreMaze({ ...m, traps: crowded });
+    assert.equal(q.ok, false);
+    assert.ok(q.issues.some((i) => i.includes('apart')));
+    // Trap-free maze: no first trap, nothing to do.
+    assert.equal(scoreMaze({ ...m, traps: [] }).ok, false);
+  });
+
+  it('measures route, turns and dead ends', () => {
+    const m = generateMaze('measure-me');
+    const metrics = measureMaze(m);
+    assert.equal(metrics.pathLength, shortestPath(m).length - 1);
+    assert.ok(metrics.pathTurns > 0 && metrics.pathTurns < metrics.pathLength);
+    assert.ok(metrics.deadEnds > 0);
+    assert.equal(metrics.trapsStraight1, m.traps.length);
+  });
+
+  it('other sizes still generate (relaxed fallback) and stay deterministic', () => {
+    for (const size of [7, 9, 15]) {
+      const a = generateMaze('size-check', { size });
+      assert.equal(a.size, size);
+      assert.ok(a.traps.length >= 2);
+      assert.deepEqual(a, generateMaze('size-check', { size }));
+    }
+  });
+});
