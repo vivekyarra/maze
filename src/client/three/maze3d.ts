@@ -1,0 +1,682 @@
+// Builds the static maze: monolithic weathered concrete walls (instanced rounded slabs,
+// PBR), ivy curtains, a lush grass meadow floor (textured turf + instanced swaying
+// blades, chunked per row for culling), wildflowers, tree canopies peeking over the
+// outer walls, and the entrance / glowing exit archways.
+import {
+  AdditiveBlending,
+  BufferGeometry,
+  CanvasTexture,
+  CircleGeometry,
+  Color,
+  CylinderGeometry,
+  DoubleSide,
+  ExtrudeGeometry,
+  Float32BufferAttribute,
+  Group,
+  IcosahedronGeometry,
+  InstancedMesh,
+  Material,
+  Matrix4,
+  Mesh,
+  MeshBasicMaterial,
+  MeshLambertMaterial,
+  MeshStandardMaterial,
+  Object3D,
+  Path,
+  PlaneGeometry,
+  Quaternion,
+  Shape,
+  ShapeGeometry,
+  SphereGeometry,
+  SRGBColorSpace,
+  Texture,
+  Vector2,
+  Vector3,
+  type WebGLProgramParametersWithUniforms,
+} from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { Dir, RunnerMaze } from '../../shared/maze/types';
+import type { Grid } from '../engine/grid';
+import { CELL, WALL_H, WALL_T, dirOf, dirX, dirZ, hashString, makeRng, yawOfDir } from './constants';
+import { concreteSet, createCanvas, floorAoTexture, grassSet, ivyTexture, radialTexture } from './textures';
+
+export type Maze3D = {
+  group: Group;
+  /** flare 0..1 brightens the exit arch (escape celebration). */
+  update: (time: number, flare: number) => void;
+  exitWorld: () => { x: number; z: number };
+  dispose: () => void;
+};
+
+/** World-based floor UVs: (0,0)-(1,1) spans the whole maze (map repeat = size, aoMap repeat = 1). */
+export const setFloorUv = (g: BufferGeometry, n: number): void => {
+  const pos = g.getAttribute('position');
+  const uv: number[] = [];
+  const span = n * CELL;
+  for (let i = 0; i < pos.count; i++) {
+    uv.push((pos.getX(i) + CELL / 2) / span, 1 - (pos.getZ(i) + CELL / 2) / span);
+  }
+  g.setAttribute('uv', new Float32BufferAttribute(uv, 2));
+};
+
+export const PIT_R = 0.62;
+
+/** Floor tile (CELL x CELL, centred) with a circular cut for a pit. */
+const holedTileGeometry = (): BufferGeometry => {
+  const sh = new Shape();
+  const h = CELL / 2;
+  sh.moveTo(-h, -h);
+  sh.lineTo(h, -h);
+  sh.lineTo(h, h);
+  sh.lineTo(-h, h);
+  sh.lineTo(-h, -h);
+  const hole = new Path();
+  hole.absarc(0, 0, PIT_R, 0, Math.PI * 2, true);
+  sh.holes.push(hole);
+  const g = new ShapeGeometry(sh, 40);
+  g.rotateX(-Math.PI / 2);
+  return g;
+};
+
+const tmpM = new Matrix4();
+const tmpQ = new Quaternion();
+const tmpP = new Vector3();
+const tmpS = new Vector3();
+const UP = new Vector3(0, 1, 0);
+
+const setInstance = (
+  mesh: InstancedMesh,
+  i: number,
+  x: number,
+  y: number,
+  z: number,
+  yaw: number,
+  sx: number,
+  sy: number,
+  sz: number,
+): void => {
+  tmpQ.setFromAxisAngle(UP, yaw);
+  tmpP.set(x, y, z);
+  tmpS.set(sx, sy, sz);
+  tmpM.compose(tmpP, tmpQ, tmpS);
+  mesh.setMatrixAt(i, tmpM);
+};
+
+/** A clump of tapered grass blades (3 tris each) with a dark-to-light vertex gradient. */
+const grassClumpGeometry = (blades: number, seed: number): BufferGeometry => {
+  const rnd = makeRng(seed);
+  const pos: number[] = [];
+  const col: number[] = [];
+  const nor: number[] = [];
+  const base = new Color('#2c4a1a');
+  const mid = new Color('#4f7d2c');
+  const tip = new Color('#a3c260');
+  for (let i = 0; i < blades; i++) {
+    const a = rnd() * Math.PI * 2;
+    const r = rnd() * 0.16;
+    const bx = Math.cos(a) * r;
+    const bz = Math.sin(a) * r;
+    const h = 0.12 + rnd() * 0.2;
+    const face = rnd() * Math.PI * 2;
+    const lean = 0.03 + rnd() * 0.08;
+    const w = 0.012 + rnd() * 0.01;
+    const px = Math.cos(face) * w;
+    const pz = Math.sin(face) * w;
+    const lx = -Math.sin(face) * lean;
+    const lz = Math.cos(face) * lean;
+    const m = 0.55;
+    const v0 = [bx - px, 0, bz - pz];
+    const v1 = [bx + px, 0, bz + pz];
+    const v2 = [bx + px * 0.6 + lx * m * m, h * m, bz + pz * 0.6 + lz * m * m];
+    const v3 = [bx - px * 0.6 + lx * m * m, h * m, bz - pz * 0.6 + lz * m * m];
+    const v4 = [bx + lx, h, bz + lz];
+    for (const v of [v0, v1, v2, v0, v2, v3, v3, v2, v4]) pos.push(v[0] ?? 0, v[1] ?? 0, v[2] ?? 0);
+    for (const c of [base, base, mid, base, mid, mid, mid, mid, tip]) col.push(c.r, c.g, c.b);
+    for (let k = 0; k < 9; k++) nor.push(0, 1, 0);
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new Float32BufferAttribute(col, 3));
+  g.setAttribute('normal', new Float32BufferAttribute(nor, 3));
+  return g;
+};
+
+/** Lumpy foliage blob: displaced icosphere with smooth normals and a dark underside. */
+const canopyGeometry = (): BufferGeometry => {
+  const g = mergeVertices(new IcosahedronGeometry(1.5, 3));
+  const pos = g.getAttribute('position');
+  const col: number[] = [];
+  const v = new Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).normalize();
+    const n =
+      Math.sin(v.x * 7.1 + v.y * 3.3) * Math.sin(v.z * 6.7 - v.y * 4.1) * 0.12 +
+      Math.sin(v.x * 17 + v.z * 13) * Math.sin(v.y * 15) * 0.05;
+    const r = 1.5 * (1 + n);
+    pos.setXYZ(i, v.x * r, v.y * r * 0.85, v.z * r);
+    const k = 0.45 + 0.55 * Math.min(1, Math.max(0, v.y * 0.6 + 0.5 + n * 2));
+    col.push(k, k, k);
+  }
+  g.setAttribute('color', new Float32BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  return g;
+};
+
+/** Vertex wind sway for instanced vegetation (height-weighted). */
+const addWind = (
+  m: MeshLambertMaterial | MeshStandardMaterial,
+  wind: { value: number },
+  amount: number,
+  key: string,
+  heightScale = 1,
+): void => {
+  m.onBeforeCompile = (p: WebGLProgramParametersWithUniforms) => {
+    p.uniforms['uWind'] = wind;
+    p.vertexShader = p.vertexShader
+      .replace('void main() {', 'uniform float uWind;\nvoid main() {')
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n' +
+          'vec3 ip = vec3(instanceMatrix[3][0], 0.0, instanceMatrix[3][2]);\n' +
+          `float hw = max(0.0, position.y * ${heightScale.toFixed(3)});\n` +
+          'float sway = sin(uWind * 1.7 + ip.x * 0.9 + ip.z * 1.3) + 0.5 * sin(uWind * 3.3 + ip.z * 2.1 + ip.x);\n' +
+          `transformed.x += sway * hw * ${amount.toFixed(3)};\n` +
+          `transformed.z += cos(uWind * 1.3 + ip.x * 1.1) * hw * ${(amount * 0.6).toFixed(3)};`,
+      );
+  };
+  m.customProgramCacheKey = () => key;
+};
+
+/** Inverted-U arch outline (single polygon, no holes) in the XY plane, base at y = 0. */
+const archShape = (w: number, h: number, hw: number, legH: number): Shape => {
+  const s = new Shape();
+  s.moveTo(-w / 2, 0);
+  s.lineTo(-hw, 0);
+  s.lineTo(-hw, legH);
+  s.absarc(0, legH, hw, Math.PI, 0, true);
+  s.lineTo(hw, 0);
+  s.lineTo(w / 2, 0);
+  s.lineTo(w / 2, h);
+  s.lineTo(-w / 2, h);
+  s.lineTo(-w / 2, 0);
+  return s;
+};
+
+const openingShape = (hw: number, legH: number): Shape => {
+  const s = new Shape();
+  s.moveTo(-hw, 0);
+  s.lineTo(hw, 0);
+  s.lineTo(hw, legH);
+  s.absarc(0, legH, hw, 0, Math.PI, false);
+  s.lineTo(-hw, 0);
+  return s;
+};
+
+const gradientTexture = (stops: readonly (readonly [number, string])[], w = 64, h = 128): CanvasTexture => {
+  const { canvas, ctx } = createCanvas(w, h);
+  const g = ctx.createLinearGradient(0, h, 0, 0);
+  for (const [o, c] of stops) g.addColorStop(o, c);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+  const t = new CanvasTexture(canvas);
+  t.colorSpace = SRGBColorSpace;
+  return t;
+};
+
+export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
+  const n = maze.size;
+  const group = new Group();
+  const geos: BufferGeometry[] = [];
+  const mats: Material[] = [];
+  const texs: Texture[] = [];
+  const rnd = makeRng(hashString(maze.id) ^ 0x9e3779b9);
+  const trapAt = new Map(maze.traps.map((t) => [t.y * n + t.x, t]));
+  const wind = { value: 0 };
+  const keepG = <T extends BufferGeometry>(g: T): T => {
+    geos.push(g);
+    return g;
+  };
+  const keepM = <T extends Material>(m: T): T => {
+    mats.push(m);
+    return m;
+  };
+
+  // ---------- walls: slabs between square columns ----------
+  type Seg = { x: number; z: number; yaw: number };
+  const segs: Seg[] = [];
+  for (let y = 0; y <= n; y++) {
+    for (let x = 0; x < n; x++) {
+      if (y === 0 || y === n || !grid.open(x, y, 0)) segs.push({ x: x * CELL, z: (y - 0.5) * CELL, yaw: 0 });
+    }
+  }
+  for (let x = 0; x <= n; x++) {
+    for (let y = 0; y < n; y++) {
+      if (x === 0 || x === n || !grid.open(x, y, 3)) segs.push({ x: (x - 0.5) * CELL, z: y * CELL, yaw: Math.PI / 2 });
+    }
+  }
+  const SEG_L = CELL - WALL_T + 0.02;
+  const wallGeo = keepG(new RoundedBoxGeometry(SEG_L, WALL_H, WALL_T, 2, 0.035));
+  wallGeo.translate(0, WALL_H / 2, 0);
+  const wallSets = [concreteSet(1000, 512, 1024, 3), concreteSet(2017, 512, 1024, 3)];
+  const wallMats = wallSets.map((set) => {
+    texs.push(set.map, set.normalMap, set.roughnessMap);
+    return keepM(
+      new MeshStandardMaterial({
+        map: set.map,
+        normalMap: set.normalMap,
+        normalScale: new Vector2(1.2, 1.2),
+        roughnessMap: set.roughnessMap,
+        roughness: 1,
+        metalness: 0,
+      }),
+    );
+  });
+  const buckets: Seg[][] = [[], []];
+  for (const sg of segs) buckets[Math.floor(rnd() * wallSets.length)]?.push(sg);
+  buckets.forEach((list, vi) => {
+    const mat = wallMats[vi];
+    if (list.length === 0 || !mat) return;
+    const mesh = new InstancedMesh(wallGeo, mat, list.length);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    list.forEach((sg, i) => setInstance(mesh, i, sg.x, 0, sg.z, sg.yaw, 1, 1, 1));
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    group.add(mesh);
+  });
+
+  // square columns at lattice points; some become thicker buttresses
+  const hClosed = (x: number, y: number): boolean => x >= 0 && x < n && (y === 0 || y === n || !grid.open(x, y, 0));
+  const vClosed = (x: number, y: number): boolean => y >= 0 && y < n && (x === 0 || x === n || !grid.open(x, y, 3));
+  const posts: { x: number; z: number; s: number }[] = [];
+  for (let j = 0; j <= n; j++) {
+    for (let i = 0; i <= n; i++) {
+      const touching = [hClosed(i - 1, j), hClosed(i, j), vClosed(i, j - 1), vClosed(i, j)].filter(Boolean).length;
+      if (touching === 0) continue;
+      const big = touching <= 2 && rnd() < 0.14;
+      posts.push({ x: (i - 0.5) * CELL, z: (j - 0.5) * CELL, s: big ? 1.25 : 1 });
+    }
+  }
+  const postGeo = keepG(new RoundedBoxGeometry(WALL_T + 0.04, WALL_H + 0.03, WALL_T + 0.04, 2, 0.04));
+  postGeo.translate(0, (WALL_H + 0.03) / 2, 0);
+  const postMat = wallMats[1] ?? wallMats[0];
+  if (postMat) {
+    const postMesh = new InstancedMesh(postGeo, postMat, posts.length);
+    postMesh.castShadow = true;
+    postMesh.receiveShadow = true;
+    posts.forEach((p, k) => setInstance(postMesh, k, p.x, 0, p.z, 0, p.s, 1, p.s));
+    postMesh.instanceMatrix.needsUpdate = true;
+    postMesh.computeBoundingSphere();
+    group.add(postMesh);
+  }
+
+  // ---------- floor: turf tiles (pits cut out under hole-looking traps) ----------
+  const holeCells = new Set(maze.traps.filter((t) => t.looks === 'hole').map((t) => t.y * n + t.x));
+  const tiles: BufferGeometry[] = [];
+  const plain = new PlaneGeometry(CELL, CELL);
+  plain.rotateX(-Math.PI / 2);
+  const holed = holedTileGeometry();
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const g = (holeCells.has(y * n + x) ? holed : plain).clone();
+      g.translate(x * CELL, 0, y * CELL);
+      setFloorUv(g, n);
+      tiles.push(g);
+    }
+  }
+  const floorGeo = keepG(mergeGeometries(tiles));
+  for (const t of tiles) t.dispose();
+  plain.dispose();
+  holed.dispose();
+  const turf = grassSet();
+  for (const t of [turf.map, turf.normalMap, turf.roughnessMap]) t.repeat.set(n, n);
+  const ao = floorAoTexture(grid);
+  texs.push(turf.map, turf.normalMap, turf.roughnessMap, ao);
+  const floorMat = keepM(
+    new MeshStandardMaterial({
+      map: turf.map,
+      normalMap: turf.normalMap,
+      roughness: 0.95,
+      metalness: 0,
+      aoMap: ao,
+      aoMapIntensity: 1.3,
+    }),
+  );
+  const floor = new Mesh(floorGeo, floorMat);
+  floor.receiveShadow = true;
+  group.add(floor);
+  // surrounding meadow, with the maze footprint cut out so pits stay open below the turf
+  const outerShape = new Shape();
+  const lo = -CELL / 2;
+  const hi = (n - 0.5) * CELL;
+  // shape space (x, -z): rotateX(-PI/2) maps shape y to world -z and keeps the normal up
+  outerShape.moveTo(-100, 100);
+  outerShape.lineTo(100 + hi, 100);
+  outerShape.lineTo(100 + hi, -100 - hi);
+  outerShape.lineTo(-100, -100 - hi);
+  outerShape.lineTo(-100, 100);
+  const cutout = new Path();
+  cutout.moveTo(lo, -lo);
+  cutout.lineTo(hi, -lo);
+  cutout.lineTo(hi, -hi);
+  cutout.lineTo(lo, -hi);
+  cutout.lineTo(lo, -lo);
+  outerShape.holes.push(cutout);
+  const outerGeo = keepG(new ShapeGeometry(outerShape));
+  outerGeo.rotateX(-Math.PI / 2);
+  outerGeo.translate(0, -0.02, 0);
+  const outerMat = keepM(new MeshLambertMaterial({ color: '#4f7a30' }));
+  group.add(new Mesh(outerGeo, outerMat));
+
+  // ---------- dense grass blades, one instanced mesh per row (frustum culling) ----------
+  const clumpGeo = keepG(grassClumpGeometry(16, 31));
+  const grassMat = keepM(new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }));
+  addWind(grassMat, wind, 0.5, 'grass-wind', 1);
+  const half = CELL / 2 - WALL_T / 2;
+  const tint = new Color();
+  const PER_CELL = 44;
+  for (let y = 0; y < n; y++) {
+    const spots: { x: number; z: number; s: number; yaw: number; c: number }[] = [];
+    for (let x = 0; x < n; x++) {
+      const trap = trapAt.get(y * n + x);
+      const clearR = trap && trap.looks !== 'thorns' ? PIT_R + 0.12 : 0;
+      for (let k = 0; k < PER_CELL; k++) {
+        const u = (rnd() - 0.5) * CELL;
+        const v = (rnd() - 0.5) * CELL;
+        const inCore = Math.abs(u) < half && Math.abs(v) < half;
+        const inArm =
+          (Math.abs(u) < half && ((v < 0 && grid.open(x, y, 0)) || (v > 0 && grid.open(x, y, 2)))) ||
+          (Math.abs(v) < half && ((u < 0 && grid.open(x, y, 3)) || (u > 0 && grid.open(x, y, 1))));
+        if (!inCore && !inArm) continue;
+        if (clearR > 0 && Math.hypot(u, v) < clearR) continue;
+        const edge = Math.max(Math.abs(u), Math.abs(v)) / half;
+        spots.push({
+          x: x * CELL + u,
+          z: y * CELL + v,
+          s: 0.75 + rnd() * 0.5 + (edge > 0.8 ? 0.35 : 0),
+          yaw: rnd() * 6.28,
+          c: rnd(),
+        });
+      }
+    }
+    if (spots.length === 0) continue;
+    const mesh = new InstancedMesh(clumpGeo, grassMat, spots.length);
+    spots.forEach((p, i) => {
+      setInstance(mesh, i, p.x, 0, p.z, p.yaw, p.s, p.s * (0.8 + p.c * 0.5), p.s);
+      const patch = 0.5 + 0.5 * Math.sin(p.x * 0.9 + Math.cos(p.z * 0.7) * 2);
+      tint.setHSL(0.24 + p.c * 0.04 - patch * 0.02, 0.45, 0.78 + patch * 0.25);
+      mesh.setColorAt(i, tint);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+
+  // wildflowers & weeds at wall bases
+  const flowers: { x: number; z: number; s: number }[] = [];
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      if (trapAt.has(y * n + x)) continue;
+      for (let di = 0; di < 4; di++) {
+        const d = dirOf(di);
+        if (grid.open(x, y, d) || rnd() > 0.3) continue;
+        const along = (rnd() - 0.5) * (CELL - WALL_T - 0.3);
+        const off = half - 0.08;
+        const m = 1 + Math.floor(rnd() * 3);
+        for (let f = 0; f < m; f++) {
+          flowers.push({
+            x: x * CELL + dirX(d) * off - dirZ(d) * along + (rnd() - 0.5) * 0.15,
+            z: y * CELL + dirZ(d) * off + dirX(d) * along + (rnd() - 0.5) * 0.15,
+            s: 0.8 + rnd() * 0.5,
+          });
+        }
+      }
+    }
+  }
+  const stemGeo = keepG(new CylinderGeometry(0.007, 0.009, 0.3, 4));
+  stemGeo.translate(0, 0.15, 0);
+  const headGeo = keepG(new SphereGeometry(0.035, 8, 6));
+  headGeo.scale(1, 0.6, 1);
+  headGeo.translate(0, 0.3, 0);
+  const stemMat = keepM(new MeshLambertMaterial({ color: '#4a7a2a' }));
+  const headMat = keepM(new MeshLambertMaterial({ color: '#ffffff' }));
+  addWind(stemMat, wind, 0.25, 'stem-wind', 1);
+  addWind(headMat, wind, 0.25, 'head-wind', 1);
+  if (flowers.length > 0) {
+    const stemMesh = new InstancedMesh(stemGeo, stemMat, flowers.length);
+    const headMesh = new InstancedMesh(headGeo, headMat, flowers.length);
+    const petals = ['#ffffff', '#fff1a8', '#f7c6e0', '#cdd8ff', '#ffd27a'];
+    flowers.forEach((f, i) => {
+      setInstance(stemMesh, i, f.x, 0, f.z, 0, 1, f.s, 1);
+      setInstance(headMesh, i, f.x, 0, f.z, 0, 1, f.s, 1);
+      tint.set(petals[Math.floor(rnd() * petals.length)] ?? '#ffffff');
+      headMesh.setColorAt(i, tint);
+    });
+    for (const m of [stemMesh, headMesh]) {
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      m.computeBoundingSphere();
+      group.add(m);
+    }
+  }
+
+  // ---------- ivy curtains hanging from wall tops (and a few creeping up) ----------
+  const ivyTex = ivyTexture();
+  texs.push(ivyTex);
+  const ivyMat = keepM(
+    new MeshStandardMaterial({ map: ivyTex, alphaTest: 0.45, side: DoubleSide, roughness: 0.8, metalness: 0 }),
+  );
+  addWind(ivyMat, wind, 0.06, 'ivy-wind', -0.4);
+  const ivyGeo = keepG(new PlaneGeometry(1, 1));
+  ivyGeo.translate(0, -0.5, 0); // hang from the top edge
+  type Ivy = { x: number; y: number; z: number; yaw: number; w: number; h: number; flip: boolean };
+  const ivies: Ivy[] = [];
+  for (const sg of segs) {
+    for (const side of [-1, 1]) {
+      if (rnd() > 0.32) continue;
+      const nx = sg.yaw === 0 ? 0 : side;
+      const nz = sg.yaw === 0 ? side : 0;
+      const px = sg.x + nx * (WALL_T / 2 + 0.012);
+      const pz = sg.z + nz * (WALL_T / 2 + 0.012);
+      if (px < -CELL / 2 || pz < -CELL / 2 || px > (n - 0.5) * CELL || pz > (n - 0.5) * CELL) continue;
+      const along = (rnd() - 0.5) * 0.5;
+      const w = 0.7 + rnd() * 0.6;
+      const creep = rnd() < 0.25;
+      const h = creep ? 0.8 + rnd() * 1.0 : 1.6 + rnd() * 2.2;
+      ivies.push({
+        x: px + (sg.yaw === 0 ? along : 0),
+        y: creep ? 0 : WALL_H + 0.05,
+        z: pz + (sg.yaw === 0 ? 0 : along),
+        yaw: Math.atan2(nx, nz),
+        w,
+        h,
+        flip: creep,
+      });
+    }
+  }
+  if (ivies.length > 0) {
+    const ivyMesh = new InstancedMesh(ivyGeo, ivyMat, ivies.length);
+    ivies.forEach((v, i) => setInstance(ivyMesh, i, v.x, v.y, v.z, v.yaw, v.w, v.flip ? -v.h : v.h, 1));
+    ivyMesh.instanceMatrix.needsUpdate = true;
+    ivyMesh.computeBoundingSphere();
+    ivyMesh.receiveShadow = true;
+    group.add(ivyMesh);
+  }
+
+  // ---------- tree canopies peeking over the outer walls ----------
+  const canopyGeo = keepG(canopyGeometry());
+  const canopyMat = keepM(new MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.95, metalness: 0 }));
+  const canopies: { x: number; y: number; z: number; s: number }[] = [];
+  const span = n * CELL;
+  const c0 = -CELL / 2;
+  for (let i = 0; i < 34; i++) {
+    const sideK = Math.floor(rnd() * 4);
+    const t = rnd() * (span + 6) - 3;
+    const out = 2.5 + rnd() * 5;
+    const x = sideK === 0 ? c0 + t : sideK === 1 ? c0 + span + out : sideK === 2 ? c0 + t : c0 - out;
+    const z = sideK === 0 ? c0 - out : sideK === 1 ? c0 + t : sideK === 2 ? c0 + span + out : c0 + t;
+    const s = 1 + rnd() * 0.9;
+    for (let k = 0; k < 3; k++) {
+      canopies.push({
+        x: x + (rnd() - 0.5) * 2,
+        y: WALL_H + 0.8 + rnd() * 2.2 + k * 0.6,
+        z: z + (rnd() - 0.5) * 2,
+        s: s * (0.7 + rnd() * 0.5),
+      });
+    }
+  }
+  const canopyMesh = new InstancedMesh(canopyGeo, canopyMat, canopies.length);
+  canopies.forEach((c, i) => {
+    setInstance(canopyMesh, i, c.x, c.y, c.z, rnd() * 6, c.s, c.s * 0.85, c.s);
+    tint.setHSL(0.25 + rnd() * 0.07, 0.42, 0.2 + rnd() * 0.08);
+    canopyMesh.setColorAt(i, tint);
+  });
+  canopyMesh.instanceMatrix.needsUpdate = true;
+  if (canopyMesh.instanceColor) canopyMesh.instanceColor.needsUpdate = true;
+  canopyMesh.computeBoundingSphere();
+  group.add(canopyMesh);
+
+  // ---------- arches ----------
+  const AW = CELL - WALL_T + 0.1;
+  const AH = 2.7;
+  const HW = 0.42;
+  const LEG = 1.25;
+  const archGeo = keepG(
+    new ExtrudeGeometry(archShape(AW, AH, HW, LEG), {
+      depth: 0.22,
+      bevelEnabled: true,
+      bevelThickness: 0.03,
+      bevelSize: 0.03,
+      bevelSegments: 2,
+      curveSegments: 20,
+    }),
+  );
+  const archMat = keepM(new MeshStandardMaterial({ color: '#9a978f', roughness: 0.92 }));
+  const openGeo = keepG(new ShapeGeometry(openingShape(HW, LEG), 20));
+  const placeOnWall = (obj: Object3D, x: number, y: number, d: Dir, inset: number): void => {
+    const off = CELL / 2 - WALL_T / 2 - inset;
+    obj.position.set(x * CELL + dirX(d) * off, 0, y * CELL + dirZ(d) * off);
+    obj.rotation.y = yawOfDir(d);
+  };
+
+  const portalTex = gradientTexture([
+    [0, '#fffbe8'],
+    [0.5, '#ffeeb8'],
+    [1, '#ffd88a'],
+  ]);
+  texs.push(portalTex);
+  const portalMat = keepM(new MeshBasicMaterial({ map: portalTex, toneMapped: false, fog: false }));
+  const exitGroup = new Group();
+  const exitArch = new Mesh(archGeo, archMat);
+  exitArch.castShadow = true;
+  const portal = new Mesh(openGeo, portalMat);
+  portal.position.z = 0.02;
+  exitGroup.add(exitArch, portal);
+  placeOnWall(exitGroup, maze.exit.x, maze.exit.y, maze.exitDir, 0.24);
+  group.add(exitGroup);
+
+  const haloTex = radialTexture([
+    [0, 'rgba(255,236,170,0.9)'],
+    [0.4, 'rgba(255,214,130,0.35)'],
+    [1, 'rgba(255,200,120,0)'],
+  ]);
+  texs.push(haloTex);
+  const haloMat = keepM(
+    new MeshBasicMaterial({ map: haloTex, transparent: true, depthWrite: false, blending: AdditiveBlending, toneMapped: false }),
+  );
+  const floorGlowGeo = keepG(new CircleGeometry(1.0, 24));
+  floorGlowGeo.rotateX(-Math.PI / 2);
+  const floorGlow = new Mesh(floorGlowGeo, haloMat);
+  floorGlow.position.set(maze.exit.x * CELL + dirX(maze.exitDir) * 0.3, 0.2, maze.exit.y * CELL + dirZ(maze.exitDir) * 0.3);
+  group.add(floorGlow);
+  // god-ray-ish glow in front of the portal
+  const rayGeo = keepG(new PlaneGeometry(2.2, 3.2));
+  rayGeo.translate(0, 1.2, 0);
+  const rayMat = keepM(
+    new MeshBasicMaterial({
+      map: haloTex,
+      transparent: true,
+      depthWrite: false,
+      blending: AdditiveBlending,
+      toneMapped: false,
+      opacity: 0.6,
+    }),
+  );
+  const ray = new Mesh(rayGeo, rayMat);
+  ray.position.z = 0.3;
+  exitGroup.add(ray);
+
+  const beamGeo = keepG(new CylinderGeometry(0.22, 0.42, 24, 16, 1, true));
+  beamGeo.translate(0, 12, 0);
+  const beamTex = gradientTexture(
+    [
+      [0, 'rgba(255,240,200,0)'],
+      [0.12, 'rgba(255,240,200,0.55)'],
+      [0.35, 'rgba(255,230,160,0.3)'],
+      [1, 'rgba(255,230,160,0)'],
+    ],
+    4,
+    128,
+  );
+  texs.push(beamTex);
+  const beamMat = keepM(
+    new MeshBasicMaterial({
+      map: beamTex,
+      transparent: true,
+      depthWrite: false,
+      blending: AdditiveBlending,
+      side: DoubleSide,
+      fog: false,
+      toneMapped: false,
+    }),
+  );
+  const beam = new Mesh(beamGeo, beamMat);
+  beam.position.set(maze.exit.x * CELL, WALL_H + 0.3, maze.exit.y * CELL);
+  group.add(beam);
+
+  // entrance: closed door behind the start
+  const doorTex = gradientTexture([
+    [0, '#3f4b56'],
+    [1, '#55636f'],
+  ]);
+  texs.push(doorTex);
+  const doorMat = keepM(new MeshStandardMaterial({ map: doorTex, roughness: 0.7 }));
+  const entGroup = new Group();
+  const entArch = new Mesh(archGeo, archMat);
+  const door = new Mesh(openGeo, doorMat);
+  door.position.z = 0.02;
+  entGroup.add(entArch, door);
+  placeOnWall(entGroup, maze.start.x, maze.start.y, maze.entranceDir, 0.24);
+  group.add(entGroup);
+
+  const update = (time: number, flare: number): void => {
+    wind.value = time;
+    const p = 0.85 + Math.sin(time * 2.2) * 0.15;
+    haloMat.opacity = Math.min(1, p + flare);
+    rayMat.opacity = Math.min(1, 0.22 + Math.sin(time * 1.7) * 0.05 + flare * 0.22);
+    ray.scale.set(1 + flare * 0.3, 1 + flare * 0.2, 1);
+    floorGlow.scale.setScalar(1 + flare * 0.6);
+    beamMat.opacity = Math.min(1, 0.32 + Math.sin(time * 1.3) * 0.08 + flare * 0.25);
+    beam.scale.set(1 + flare * 0.5, 1, 1 + flare * 0.5);
+    portalMat.color.setScalar(0.9 + Math.sin(time * 3) * 0.06 + flare * 0.3);
+  };
+
+  const exitWorld = (): { x: number; z: number } => ({
+    x: maze.exit.x * CELL + dirX(maze.exitDir) * (CELL / 2 - WALL_T / 2 - 0.24),
+    z: maze.exit.y * CELL + dirZ(maze.exitDir) * (CELL / 2 - WALL_T / 2 - 0.24),
+  });
+
+  const dispose = (): void => {
+    for (const g of geos) g.dispose();
+    for (const m of mats) m.dispose();
+    for (const t of texs) t.dispose();
+    group.traverse((o) => {
+      if (o instanceof InstancedMesh) o.dispose();
+    });
+  };
+
+  return { group, update, exitWorld, dispose };
+};

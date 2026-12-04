@@ -1,0 +1,854 @@
+// The 3D engine: wires scene, maze, mascot, traps, bubbles, camera, input and the
+// runner logic together behind the `Engine` contract.
+import { Vector3 } from 'three';
+import type { Cell, Dir, RunnerMaze, Trap } from '../../shared/maze/types';
+import { opposite } from '../../shared/maze/types';
+import type { TrapType } from '../../shared/rules';
+import { RUN_SPEED } from '../../shared/rules';
+import { createBubbles } from '../three/bubbles';
+import { createCameraRig, type FollowInput } from '../three/camera';
+import {
+  CELL,
+  clamp,
+  damp,
+  dirOf,
+  dirX,
+  dirZ,
+  easeInOut,
+  lerp,
+  wrapAngle,
+  yawOfDir,
+  yawOfVec,
+} from '../three/constants';
+import { buildMaze3D, type Maze3D } from '../three/maze3d';
+import { createMascot, type MascotPose } from '../three/mascot';
+import { createMiniMap } from '../three/minimap';
+import { createParticles } from '../three/particles';
+import { createSceneKit, FOG_FAR, FOG_NEAR } from '../three/scene';
+import { createTraps, type TrapsView } from '../three/traps3d';
+import { createKeyboardInput } from '../input/keyboard';
+import { createPointerInput } from '../input/touch';
+import type { CreateEngine, Engine, HintKind, MoveMode } from './contract';
+import { createGrid, type Grid } from './grid';
+import { createRunner, type Runner } from './runner';
+
+/** Dev/test-only hooks (sandbox, automated checks). Not part of the UI contract. */
+export type EngineDebug = {
+  teleport: (c: Cell, d: Dir) => void;
+  turn: (side: 'left' | 'right') => void;
+  act: (kind: 'jump' | 'roll') => void;
+  state: () => { cell: Cell; dir: Dir; speed: number; mode: MoveMode; dead: boolean; escaped: boolean; fps: number; pixelRatio: number };
+};
+export const engineDebug = new WeakMap<Engine, EngineDebug>();
+
+const DEATH_TOTAL = 1.5;
+const CELEBRATION = 2.5;
+const CELEBRATION_REDUCED = 1.6;
+
+type Glide = {
+  fromX: number;
+  fromZ: number;
+  fromYaw: number;
+  toX: number;
+  toZ: number;
+  toYaw: number;
+  t: number;
+  dur: number;
+  resolve: () => void;
+  cell: Cell;
+  dir: Dir;
+};
+
+export const createEngine: CreateEngine = (container, callbacks) => {
+  const kit = createSceneKit(container);
+  const { renderer, scene, camera } = kit;
+  const additive = createParticles(90, true);
+  const soft = createParticles(60, false);
+  scene.add(additive.points, soft.points);
+  const mascot = createMascot();
+  scene.add(mascot.root);
+  const rig = createCameraRig(camera);
+  const bubbles = createBubbles();
+  scene.add(bubbles.group);
+  const minimap = createMiniMap();
+
+  let maze: RunnerMaze | null = null;
+  let grid: Grid | null = null;
+  let maze3d: Maze3D | null = null;
+  let traps: TrapsView | null = null;
+  let runner: Runner | null = null;
+
+  let paused = false;
+  let hidden = document.visibilityState === 'hidden';
+  let disposed = false;
+  let inputEnabled = true;
+  let reduced = false;
+  let raf = 0;
+  let last = 0;
+  let simTime = 0;
+  let runToken = 0;
+  let running = false; // a run is active (startRun called, not finished)
+
+  // visual state
+  let yawS = 0;
+  let yawRate = 0;
+  const off = { x: 0, z: 0 };
+  const mpos = new Vector3();
+
+  // death / escape sequences
+  let death: { t: number; trapId: number; trueType: TrapType; done: boolean } | null = null;
+  let escape: { t: number; arrived: boolean; done: boolean; flare: number; confetti: boolean } | null = null;
+
+  // hints
+  const usedHints = new Set<Exclude<HintKind, null>>();
+  let hint: HintKind = null;
+  let hintT = 0;
+  const showHint = (h: HintKind): void => {
+    if (h === hint) return;
+    if (h) usedHints.add(h);
+    hint = h;
+    hintT = 0;
+    callbacks.onHint(h);
+  };
+
+  // ghost
+  let ghost = false;
+  let tint = 0;
+  let truth: Map<number, TrapType> | null = null;
+  let glide: Glide | null = null;
+  let focusTrap: number | null = null;
+
+  // input sources
+  let pointerHold = false;
+  let keyHold = false;
+  let keyRun = false;
+  const pushHold = (): void => {
+    if (!runner) return;
+    runner.setHold(pointerHold || keyHold, keyRun);
+    callbacks.onMoveModeChange(runner.getMode(), runner.isHolding());
+  };
+  const canAct = (): boolean => inputEnabled && !ghost && running && !!runner;
+
+  const pointer = createPointerInput(renderer.domElement, {
+    onSwipe: (d) => {
+      if (!canAct() || !runner) return;
+      if (d === 'left' || d === 'right') runner.swipeTurn(d);
+      else runner.doAction(d === 'up' ? 'jump' : 'roll');
+    },
+    onHoldChange: (h) => {
+      pointerHold = h;
+      pushHold();
+    },
+  });
+  const keyboard = createKeyboardInput({
+    onHoldChange: (h, run) => {
+      keyHold = h;
+      keyRun = run;
+      pushHold();
+    },
+    onTurn: (d) => {
+      if (canAct()) runner?.swipeTurn(d);
+    },
+    onJump: () => {
+      if (canAct()) runner?.doAction('jump');
+    },
+    onRoll: () => {
+      if (canAct()) runner?.doAction('roll');
+    },
+    onPause: () => callbacks.onPauseRequest(),
+  });
+
+  // ---------- particles helpers ----------
+  const burst = (
+    n: number,
+    x: number,
+    y: number,
+    z: number,
+    colors: readonly string[],
+    opts: { speed: number; up: number; life: number; size: number; gravity: number; drag?: number; grow?: number },
+    sys = soft,
+  ): void => {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = opts.speed * (0.4 + Math.random() * 0.6);
+      sys.emit({
+        x: x + (Math.random() - 0.5) * 0.2,
+        y: y + Math.random() * 0.1,
+        z: z + (Math.random() - 0.5) * 0.2,
+        vx: Math.cos(a) * s,
+        vy: opts.up * (0.5 + Math.random() * 0.7),
+        vz: Math.sin(a) * s,
+        life: opts.life * (0.7 + Math.random() * 0.5),
+        size: opts.size * (0.7 + Math.random() * 0.6),
+        color: colors[Math.floor(Math.random() * colors.length)] ?? '#ffffff',
+        gravity: opts.gravity,
+        drag: opts.drag ?? 1.5,
+        grow: opts.grow ?? 1,
+      });
+    }
+  };
+
+  mascot.onEvent((e, i) => {
+    const { x, z } = mpos;
+    if (e === 'step') {
+      callbacks.onSfx('step', i);
+      if (i > 0.7 && Math.random() < 0.5) {
+        burst(2, x, 0.05, z, ['#8fb85a', '#6e9a3e', '#b7d27e'], { speed: 0.4, up: 0.4, life: 0.45, size: 0.09, gravity: 0.6, grow: 2 });
+      }
+    } else if (e === 'land' || e === 'dance-land') {
+      burst(6, x, 0.05, z, ['#8fb85a', '#a9c873', '#7a6a4a'], { speed: 1.1, up: 0.5, life: 0.5, size: 0.12, gravity: 0.8, grow: 2.2 });
+      if (e === 'dance-land') callbacks.onSfx('step', 1);
+    } else if (e === 'puff') {
+      burst(16, x, 0.6, z, ['#4a4440', '#6b6560', '#2f2a27'], { speed: 0.8, up: 1.3, life: 1.3, size: 0.32, gravity: -0.4, drag: 1.4, grow: 2.4 });
+      burst(12, x, 0.5, z, ['#ffb347', '#ff7a2a', '#ffd166'], { speed: 1.6, up: 2, life: 0.7, size: 0.07, gravity: 2 }, additive);
+    } else if (e === 'plop') {
+      burst(14, x, 0.05, z, ['#6b5238', '#8a6c48', '#5d8a34'], { speed: 1.4, up: 1.6, life: 0.7, size: 0.13, gravity: 4, grow: 1.6 });
+    } else if (e === 'snag') {
+      burst(12, x, 0.7, z, ['#7fae45', '#5c8f2e', '#a8d066'], { speed: 1.6, up: 1.6, life: 1.0, size: 0.1, gravity: 2.5 });
+    }
+  });
+
+  // ---------- sizing ----------
+  let viewH = 1;
+  let pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const resize = (): void => {
+    const w = Math.max(1, container.clientWidth);
+    const h = Math.max(1, container.clientHeight);
+    viewH = h;
+    kit.setSize(w, h, pixelRatio);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    const s = (h * pixelRatio) / (2 * Math.tan((camera.fov * Math.PI) / 360));
+    additive.setScale(s);
+    soft.setScale(s);
+  };
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => resize()) : null;
+  ro?.observe(container);
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', resize);
+  resize();
+
+  // adaptive resolution
+  let perfAcc = 0;
+  let perfFrames = 0;
+  let lastDrop = 0;
+  const adapt = (dtReal: number, now: number): void => {
+    perfAcc += dtReal;
+    perfFrames++;
+    if (perfAcc < 1.5) return;
+    const avg = perfAcc / perfFrames;
+    perfAcc = 0;
+    perfFrames = 0;
+    const cap = Math.min(window.devicePixelRatio || 1, 2);
+    // degrade: pixel ratio first, then post quality; recover in reverse, slowly
+    if (avg > 0.022) {
+      lastDrop = now;
+      if (pixelRatio > 1.25) {
+        pixelRatio = Math.max(1, pixelRatio - 0.25);
+        resize();
+      } else if (kit.quality() > 0) {
+        kit.setQuality(kit.quality() - 1);
+      } else if (pixelRatio > 0.75) {
+        pixelRatio = Math.max(0.75, pixelRatio - 0.25);
+        resize();
+      }
+    } else if (avg < 0.0135 && now - lastDrop > 10000) {
+      lastDrop = now;
+      if (pixelRatio < 1) {
+        pixelRatio = Math.min(1, pixelRatio + 0.25);
+        resize();
+      } else if (kit.quality() < 2) {
+        kit.setQuality(kit.quality() + 1);
+      } else if (pixelRatio < cap) {
+        pixelRatio = Math.min(cap, pixelRatio + 0.25);
+        resize();
+      }
+    }
+  };
+
+  // ---------- runner events ----------
+  const makeRunner = (m: RunnerMaze, g: Grid): Runner =>
+    createRunner(g, m.traps, m.exit, {
+      firstMove: () => {
+        callbacks.onFirstMove();
+        if (hint === 'move') showHint(null);
+      },
+      turned: (kind) => {
+        callbacks.onSfx('turn', kind === 'arc' ? 0.5 : 0.7);
+        if (hint === 'turn') showHint(null);
+      },
+      bump: () => {
+        callbacks.onSfx('bump');
+        mascot.bump();
+        rig.shake(0.7);
+        const fx = mpos.x - Math.sin(yawS) * 0.35;
+        const fz = mpos.z - Math.cos(yawS) * 0.35;
+        burst(5, fx, 0.4, fz, ['#cfcac2', '#e0dbd2'], { speed: 0.6, up: 0.6, life: 0.5, size: 0.1, gravity: 1.5, grow: 1.8 });
+        callbacks.onMoveModeChange('stop', false);
+      },
+      nope: () => {
+        callbacks.onSfx('nope');
+        mascot.nope();
+      },
+      action: (kind) => {
+        callbacks.onSfx(kind);
+      },
+      enterCell: () => undefined,
+      enterTrap: (id, action) => {
+        if (hint === 'trap') showHint(null);
+        const token = runToken;
+        callbacks
+          .resolveTrap(id, action)
+          .then((r) => {
+            if (token === runToken) runner?.resolveTrap(id, r);
+          })
+          .catch(() => {
+            if (token === runToken) runner?.failTrap(id);
+          });
+      },
+      die: (trapId, trueType) => {
+        mascot.die(trueType);
+        traps?.reveal(trapId, trueType);
+        traps?.setWindow(null);
+        callbacks.onSfx(trueType === 'fire' ? 'death-fire' : trueType === 'hole' ? 'death-hole' : 'death-thorns');
+        callbacks.onSfx('reveal');
+        if (!reduced) rig.shake(0.5);
+        death = { t: 0, trapId, trueType, done: false };
+        if (hint) showHint(null);
+      },
+      survive: () => undefined,
+      escape: (path) => {
+        callbacks.onEscape(path);
+        escape = { t: 0, arrived: false, done: false, flare: 0, confetti: false };
+        traps?.setWindow(null);
+        if (hint) showHint(null);
+      },
+      escapeArrived: () => {
+        if (escape) escape.arrived = true;
+      },
+      freeze: () => undefined,
+      modeChange: (mode) => callbacks.onMoveModeChange(mode, runner?.isHolding() ?? false),
+    });
+
+  // ---------- public API ----------
+  const disposeMaze = (): void => {
+    if (maze3d) {
+      scene.remove(maze3d.group);
+      maze3d.dispose();
+      maze3d = null;
+    }
+    if (traps) {
+      scene.remove(traps.group);
+      traps.dispose();
+      traps = null;
+    }
+    bubbles.clear();
+  };
+
+  const load = (m: RunnerMaze): void => {
+    disposeMaze();
+    maze = m;
+    grid = createGrid(m.size, m.open);
+    maze3d = buildMaze3D(m, grid);
+    scene.add(maze3d.group);
+    traps = createTraps(m.traps, grid, additive);
+    scene.add(traps.group);
+    runner = makeRunner(m, grid);
+    runner.reset(m.start, m.startDir);
+    minimap.setMaze(m, grid);
+    placeMascotAtRunner(true);
+    renderOnce();
+  };
+
+  const placeMascotAtRunner = (snapCam: boolean): void => {
+    if (!runner) return;
+    const v = runner.visual();
+    off.x = 0;
+    off.z = 0;
+    mpos.set(v.x * CELL, 0, v.y * CELL);
+    yawS = yawOfDir(runner.dir());
+    mascot.root.position.copy(mpos);
+    mascot.root.rotation.y = yawS;
+    if (snapCam) rig.snap(followInput(), grid);
+  };
+
+  const followInput = (): FollowInput => ({
+    x: mpos.x,
+    z: mpos.z,
+    yaw: yawS,
+    hop: mascot.height(),
+    side: 0,
+    noClip: false,
+    lift: 0,
+  });
+
+  const startRun = (bs: readonly import('../../shared/api').Bubble[]): void => {
+    if (!maze || !runner || !traps) return;
+    runToken++;
+    running = true;
+    death = null;
+    escape = null;
+    simTime = 0;
+    runner.reset(maze.start, maze.startDir);
+    runner.setHold(pointerHold || keyHold, keyRun);
+    mascot.reset();
+    traps.resetAll();
+    bubbles.set(bs, (id) => traps?.position(id) ?? null);
+    soft.clear();
+    placeMascotAtRunner(true);
+    if (!usedHints.has('move')) showHint('move');
+    callbacks.onMoveModeChange('stop', runner.isHolding());
+  };
+
+  // ---------- frame ----------
+  const pose: MascotPose = { speed: 0, yawRate: 0, action: 'none', actionU: 0, hold: false };
+
+  const stepRun = (dt: number): void => {
+    if (!runner || !maze || !grid) return;
+    if (!escape || !escape.arrived) runner.update(dt);
+    const v = runner.visual();
+    const sn = runner.takeSnap();
+    off.x += sn.x;
+    off.z += sn.y;
+    const k = Math.exp(-dt * 13);
+    off.x *= k;
+    off.z *= k;
+    const tx = (v.x + off.x) * CELL;
+    const tz = (v.y + off.z) * CELL;
+    mpos.set(tx, 0, tz);
+    const spd = runner.speed();
+    const targetYaw = spd > 0.05 || runner.action().kind !== 'none' ? yawOfVec(v.tx, v.ty) : yawOfDir(runner.dir());
+    const prev = yawS;
+    if (!runner.isDead() && !escape?.arrived) yawS += wrapAngle(targetYaw - yawS) * damp(spd > 0.3 ? 18 : 13, dt);
+    yawRate = lerp(yawRate, dt > 0 ? wrapAngle(yawS - prev) / dt : 0, damp(10, dt));
+    const a = runner.action();
+    pose.speed = spd;
+    pose.yawRate = yawRate;
+    pose.action = a.kind;
+    pose.actionU = a.u;
+    pose.hold = runner.waiting();
+
+    // hints
+    if (running && !death && !escape) {
+      hintT += dt;
+      const ahead = runner.nextTrapAhead(2.6);
+      if (ahead && !usedHints.has('trap') && hint !== 'move') showHint('trap');
+      else if (!hint && !usedHints.has('turn') && usedHints.has('move') && runner.speed() > 0.1) {
+        const dec = runner.nextDecisionAhead(1.4);
+        if (dec !== null) showHint('turn');
+      } else if (hint === 'turn' && hintT > 4) showHint(null);
+      traps?.setWindow(runner.windowTrap());
+    }
+  };
+
+  const stepDeath = (dtReal: number): number => {
+    if (!death) return 1;
+    death.t += dtReal;
+    let scale = 1;
+    const slow = reduced ? 0.7 : 0.28;
+    if (death.t < 0.55) scale = slow;
+    else if (death.t < 0.95) scale = lerp(slow, 1, (death.t - 0.55) / 0.4);
+    if (!death.done && death.t >= DEATH_TOTAL) {
+      death.done = true;
+      running = false;
+      callbacks.onDeathDone(death.trapId, death.trueType);
+    }
+    return scale;
+  };
+
+  /** Escape celebration: run into the glowing arch, turn to camera, dance, confetti. */
+  const stepEscape = (dt: number): { side: number; yaw: number | null; back: number; look: number } => {
+    const res: { side: number; yaw: number | null; back: number; look: number } = { side: 0, yaw: null, back: 3.8, look: 3.6 };
+    if (!escape || !maze || !maze3d) return res;
+    if (!escape.arrived) return res;
+    escape.t += dt;
+    const t = escape.t;
+    const total = reduced ? CELEBRATION_REDUCED : CELEBRATION;
+    const exitYaw = yawOfDir(maze.exitDir);
+    // run toward the arch
+    const runK = easeInOut(clamp(t / 0.5, 0, 1));
+    const reach = 0.22;
+    mpos.x += dirX(maze.exitDir) * reach * runK * CELL;
+    mpos.z += dirZ(maze.exitDir) * reach * runK * CELL;
+    if (t < 0.5) {
+      yawS += wrapAngle(exitYaw - yawS) * damp(14, dt);
+      pose.speed = t < 0.42 ? RUN_SPEED * 0.8 : 0;
+    } else {
+      pose.speed = 0;
+      // turn around to face the camera
+      yawS += wrapAngle(exitYaw + Math.PI - yawS) * damp(10, dt);
+    }
+    pose.action = 'none';
+    escape.flare = t < 0.3 ? 0 : t < 0.7 ? (t - 0.3) / 0.4 : Math.max(0.35, 1 - (t - 0.7) * 0.5);
+    if (!escape.confetti && t > 0.45) {
+      escape.confetti = true;
+      callbacks.onSfx('escape');
+      const ex = maze3d.exitWorld();
+      const cols = ['#ff6b6b', '#ffd93d', '#6bcB77', '#4d96ff', '#c77dff', '#ff9f43'];
+      burst(reduced ? 24 : 46, ex.x, 2.0, ex.z, cols, { speed: 2.6, up: 3.2, life: 1.9, size: 0.1, gravity: 3.2, drag: 1.1 });
+      burst(reduced ? 18 : 34, ex.x, 1.2, ex.z, ['#fff4c2', '#ffe08a', '#ffffff'], { speed: 2.2, up: 2.4, life: 1.1, size: 0.08, gravity: 0.5, drag: 1.2 }, additive);
+    }
+    if (t > 0.72 && t - dt <= 0.72) mascot.celebrate(reduced);
+    // camera: look at the arch from inside the cell, gently orbiting toward Pebble's front
+    const orbit = reduced ? 0 : Math.sin(clamp((t - 0.5) / (total - 0.5), 0, 1) * Math.PI * 0.5) * 0.35;
+    res.yaw = exitYaw + orbit;
+    // distances are measured from the exit cell centre (see frame())
+    res.back = lerp(3.8, 3.0, clamp(t / 0.8, 0, 1));
+    res.look = lerp(2.2, 0.6, clamp((t - 0.4) / 0.6, 0, 1));
+    if (!escape.done && t >= total) {
+      escape.done = true;
+      running = false;
+      callbacks.onEscapeCelebrationDone();
+    }
+    return res;
+  };
+
+  const stepTint = (dt: number): void => {
+    const target = ghost ? 1 : 0;
+    if (tint === target) return;
+    tint += (target - tint) * damp(4, dt);
+    if (Math.abs(tint - target) < 0.002) tint = target;
+    kit.setTint(tint);
+  };
+
+  const stepGhost = (dt: number): void => {
+    if (glide) {
+      glide.t += dt;
+      const u = easeInOut(clamp(glide.t / glide.dur, 0, 1));
+      mpos.set(lerp(glide.fromX, glide.toX, u), 0, lerp(glide.fromZ, glide.toZ, u));
+      yawS = glide.fromYaw + wrapAngle(glide.toYaw - glide.fromYaw) * u;
+      if (glide.t >= glide.dur) {
+        const g = glide;
+        glide = null;
+        runner?.place(g.cell, g.dir);
+        off.x = 0;
+        off.z = 0;
+        g.resolve();
+      }
+    }
+    pose.speed = 0;
+    pose.action = 'none';
+    pose.yawRate = 0;
+  };
+
+  // one flickering point light parked on the nearest fire-looking trap, one warm spill at the exit
+  const stepLights = (time: number): void => {
+    let best: { x: number; z: number } | null = null;
+    let bestD = 7.5;
+    for (const t of maze?.traps ?? []) {
+      if (t.looks !== 'fire') continue;
+      if (truth && truth.get(t.id) !== undefined && death?.trapId === t.id && death.trueType !== 'fire') continue;
+      const x = t.x * CELL;
+      const z = t.y * CELL;
+      const d = Math.hypot(x - mpos.x, z - mpos.z);
+      if (d < bestD) {
+        bestD = d;
+        best = { x, z };
+      }
+    }
+    const fl = kit.fireLight;
+    if (best) {
+      fl.position.set(best.x, 0.9, best.z);
+      const flick = 0.82 + Math.sin(time * 17.3) * 0.08 + Math.sin(time * 29.1 + 1.3) * 0.06 + Math.sin(time * 7.7) * 0.05;
+      fl.intensity = 3.5 * flick * clamp((7.5 - bestD) / 2, 0, 1);
+    } else {
+      fl.intensity = 0;
+    }
+    if (maze3d) {
+      const ex = maze3d.exitWorld();
+      kit.exitLight.position.set(ex.x, 1.4, ex.z);
+      const near = clamp((10 - Math.hypot(ex.x - mpos.x, ex.z - mpos.z)) / 4, 0, 1);
+      kit.exitLight.intensity = near * (1.5 + (escape?.flare ?? 0) * 2.5);
+    }
+  };
+
+  let mapAcc = 0;
+  const frame = (now: number): void => {
+    raf = 0;
+    if (disposed || paused || hidden) return;
+    raf = requestAnimationFrame(frame);
+    const dtReal = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
+    last = now;
+    adapt(dtReal, now);
+    fpsTick(dtReal);
+    const scale = stepDeath(dtReal);
+    const dt = dtReal * scale;
+    simTime += dt;
+
+    let side = 0;
+    let lift = 0;
+    let noClip = false;
+    let camYaw: number | null = null;
+    let back: number | undefined;
+    let look: number | undefined;
+    stepTint(dtReal);
+    if (ghost || glide) {
+      stepGhost(dtReal);
+      if (glide) {
+        noClip = true;
+        const d = Math.hypot(glide.toX - glide.fromX, glide.toZ - glide.fromZ);
+        lift = Math.sin(clamp(glide.t / glide.dur, 0, 1) * Math.PI) * Math.min(3.5, d * 0.3);
+      }
+    } else {
+      stepRun(dt);
+      const e = stepEscape(dtReal);
+      camYaw = e.yaw;
+      if (escape?.arrived) {
+        back = e.back;
+        look = e.look;
+      }
+      const a = pose.action;
+      side = a !== 'none' ? 1 : death ? 0.8 : 0;
+    }
+    mascot.root.position.copy(mpos);
+    mascot.root.rotation.y = yawS;
+    mascot.update(dt, simTime, pose);
+
+    const fi: FollowInput = { ...followInput(), side, noClip, lift };
+    if (camYaw !== null) fi.yaw = camYaw;
+    if (back !== undefined) fi.back = back;
+    if (look !== undefined) fi.lookAhead = look;
+    if (escape?.arrived && maze) {
+      // anchor the celebration camera on the exit cell so the arch never pushes it into the walls
+      fi.x = maze.exit.x * CELL;
+      fi.z = maze.exit.y * CELL;
+    }
+    rig.update(dtReal, fi, grid, reduced);
+    const ow = rig.overviewWeight();
+    kit.setFogRange(lerp(FOG_NEAR, 120, ow), lerp(FOG_FAR, 200, ow));
+
+    traps?.update(dt, simTime, camera, viewH);
+    if (grid) {
+      const pops = bubbles.update(dt, camera, viewH, mpos, grid, reduced);
+      if (pops > 0) callbacks.onSfx('bubble');
+    }
+    additive.update(dt);
+    soft.update(dt);
+    maze3d?.update(simTime, escape?.flare ?? 0);
+
+    stepLights(simTime);
+    kit.followShadow(mpos.x, mpos.z);
+
+    mapAcc += dtReal;
+    if (mapAcc > 0.1) {
+      mapAcc = 0;
+      drawMap();
+    }
+    kit.render();
+  };
+
+  const drawMap = (): void => {
+    minimap.draw({
+      px: mpos.x / CELL,
+      py: mpos.z / CELL,
+      yaw: yawS,
+      truth: ghost ? truth : null,
+      focusTrap,
+      ghost,
+    });
+  };
+
+  const renderOnce = (): void => {
+    kit.followShadow(mpos.x, mpos.z);
+    kit.render();
+  };
+
+  const kick = (): void => {
+    if (raf || disposed || paused || hidden) return;
+    last = 0;
+    raf = requestAnimationFrame(frame);
+  };
+
+  const onVisibility = (): void => {
+    hidden = document.visibilityState === 'hidden';
+    if (hidden) {
+      pointer.releaseAll();
+      keyboard.releaseAll();
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+    } else kick();
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+
+  // ---------- ghost mode ----------
+  /** The cell from which the shortest route from the start enters `target`, and the facing dir. */
+  const approach = (target: Cell): { cell: Cell; dir: Dir } => {
+    if (!maze || !grid) return { cell: target, dir: 0 };
+    const n = maze.size;
+    const prev = new Int32Array(n * n).fill(-1);
+    const q: number[] = [maze.start.y * n + maze.start.x];
+    prev[maze.start.y * n + maze.start.x] = maze.start.y * n + maze.start.x;
+    const ti = target.y * n + target.x;
+    while (q.length) {
+      const c = q.shift() ?? 0;
+      if (c === ti) break;
+      const x = c % n;
+      const y = Math.floor(c / n);
+      for (let d = 0; d < 4; d++) {
+        const dd = dirOf(d);
+        if (!grid.open(x, y, dd)) continue;
+        const ni = (y + (dd === 2 ? 1 : dd === 0 ? -1 : 0)) * n + x + (dd === 1 ? 1 : dd === 3 ? -1 : 0);
+        if ((prev[ni] ?? 0) !== -1) continue;
+        prev[ni] = c;
+        q.push(ni);
+      }
+    }
+    const p = prev[ti] ?? -1;
+    if (p < 0 || p === ti) {
+      for (let d = 0; d < 4; d++) {
+        const dd = dirOf(d);
+        if (grid.open(target.x, target.y, dd)) {
+          return { cell: { x: target.x + dirX(dd), y: target.y + dirZ(dd) }, dir: opposite(dd) };
+        }
+      }
+      return { cell: target, dir: 0 };
+    }
+    const px = p % n;
+    const py = Math.floor(p / n);
+    const dx = target.x - px;
+    const dy = target.y - py;
+    const dir: Dir = dx === 1 ? 1 : dx === -1 ? 3 : dy === 1 ? 2 : 0;
+    return { cell: { x: px, y: py }, dir };
+  };
+
+  const engine: Engine = {
+    load,
+    startRun: (b) => {
+      startRun(b);
+      kick();
+    },
+    showVerdict: (v) => bubbles.verdict(v),
+    setMoveMode: (m: MoveMode) => {
+      runner?.setMode(m);
+    },
+    getMoveMode: () => runner?.getMode() ?? 'stop',
+    setPaused: (p) => {
+      paused = p;
+      if (p) {
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        pointer.releaseAll();
+        keyboard.releaseAll();
+      } else kick();
+    },
+    setInputEnabled: (on) => {
+      inputEnabled = on;
+      pointer.setEnabled(on);
+      keyboard.setEnabled(on);
+    },
+    setReducedMotion: (r) => {
+      reduced = r;
+    },
+    enterGhostMode: (ts: Trap[]) => {
+      ghost = true;
+      running = false;
+      death = null;
+      escape = null;
+      truth = new Map(ts.map((t) => [t.id, t.real]));
+      traps?.resetAll();
+      traps?.setXray(truth);
+      mascot.reset();
+      mascot.setGhost(true);
+      bubbles.setVisible(false);
+      callbacks.onSfx('ghost');
+      drawMap();
+      kick();
+    },
+    ghostFocusTrap: (trapId) => {
+      const t = maze?.traps.find((x) => x.id === trapId);
+      if (!t) return Promise.resolve();
+      rig.clearOverview();
+      focusTrap = trapId;
+      const a = approach({ x: t.x, y: t.y });
+      const toX = a.cell.x * CELL;
+      const toZ = a.cell.y * CELL;
+      const dist = Math.hypot(toX - mpos.x, toZ - mpos.z);
+      kick();
+      return new Promise<void>((resolve) => {
+        glide?.resolve();
+        glide = {
+          fromX: mpos.x,
+          fromZ: mpos.z,
+          fromYaw: yawS,
+          toX,
+          toZ,
+          toYaw: yawOfDir(a.dir),
+          t: 0,
+          dur: dist < 0.01 ? 0.3 : reduced ? 0.45 : 0.6,
+          resolve,
+          cell: a.cell,
+          dir: a.dir,
+        };
+      });
+    },
+    ghostOverview: () => {
+      if (!maze) return Promise.resolve();
+      focusTrap = null;
+      kick();
+      return rig.overview(maze.size, camera.aspect);
+    },
+    exitGhostMode: () => {
+      ghost = false;
+      truth = null;
+      focusTrap = null;
+      glide?.resolve();
+      glide = null;
+      traps?.setXray(null);
+      mascot.setGhost(false);
+      mascot.reset();
+      bubbles.setVisible(true);
+      rig.clearOverview();
+      if (maze && runner) {
+        runner.reset(maze.start, maze.startDir);
+        placeMascotAtRunner(true);
+      }
+      drawMap();
+      kick();
+    },
+    getMiniMap: () => {
+      drawMap();
+      return minimap.canvas;
+    },
+    resize,
+    dispose: () => {
+      disposed = true;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      pointer.dispose();
+      keyboard.dispose();
+      ro?.disconnect();
+      window.removeEventListener('resize', resize);
+      window.removeEventListener('orientationchange', resize);
+      document.removeEventListener('visibilitychange', onVisibility);
+      disposeMaze();
+      mascot.dispose();
+      additive.dispose();
+      soft.dispose();
+      kit.dispose();
+    },
+  };
+  let fpsEst = 60;
+  engineDebug.set(engine, {
+    teleport: (c, d) => {
+      runner?.place(c, d);
+      placeMascotAtRunner(true);
+    },
+    turn: (side) => runner?.swipeTurn(side),
+    act: (kind) => runner?.doAction(kind),
+    state: () => ({
+      cell: runner?.cell() ?? { x: 0, y: 0 },
+      dir: runner?.dir() ?? 0,
+      speed: runner?.speed() ?? 0,
+      mode: runner?.getMode() ?? 'stop',
+      dead: runner?.isDead() ?? false,
+      escaped: runner?.isEscaped() ?? false,
+      fps: fpsEst,
+      pixelRatio,
+    }),
+  });
+  const fpsTick = (dt: number): void => {
+    if (dt > 0) fpsEst = lerp(fpsEst, 1 / dt, 0.05);
+  };
+  kick();
+  return engine;
+};

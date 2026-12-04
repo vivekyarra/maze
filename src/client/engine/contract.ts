@@ -36,6 +36,12 @@ export type EngineCallbacks = {
   onDeathDone: (trapId: number, trueType: TrapType) => void;
   /** Mascot reached the exit cell. path = every cell visited in order, start..exit (consecutive, adjacent). */
   onEscape: (path: Cell[]) => void;
+  /**
+   * Fired after the ~2.5 s escape celebration (run through the glowing arch, camera swings to
+   * Pebble's front, happy dance + jump, confetti/sparkle burst) has played. UI shows the result card then.
+   * onEscape fires first (immediately) so the finish request runs during the celebration.
+   */
+  onEscapeCelebrationDone: () => void;
   /** Engine-side move-mode changes (keyboard, hold-to-walk ending, wall stop) so HUD buttons stay in sync. */
   onMoveModeChange: (mode: MoveMode, holding: boolean) => void;
   /** Contextual one-line hint to show (null hides). Engine decides when, UI renders it. */
