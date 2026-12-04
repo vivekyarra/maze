@@ -60,3 +60,20 @@ describe('MemoryStore', () => {
     assert.equal(await s.zRem('z', ['a', 'zz']), 1);
   });
 });
+
+describe('MemoryStore snapshot', () => {
+  it('round-trips strings, hashes, zsets and expiry', async () => {
+    let now = 1000;
+    const a = createMemoryStore(() => now);
+    await a.set('s', 'x', { expiration: new Date(5000) });
+    await a.hSet('h', { f: '1' });
+    await a.zAdd('z', { member: 'm', score: 2 });
+    const b = createMemoryStore(() => now);
+    b.restore(JSON.parse(JSON.stringify(a.snapshot())));
+    assert.equal(await b.get('s'), 'x');
+    assert.equal(await b.hGet('h', 'f'), '1');
+    assert.equal(await b.zScore('z', 'm'), 2);
+    now = 6000;
+    assert.equal(await b.get('s'), undefined);
+  });
+});

@@ -22,7 +22,22 @@ const parseBound = (v: number | string, fallback: number): number => {
   return Number.isNaN(n) ? fallback : n;
 };
 
-export type MemoryStore = Store & { clear(): void; keys(): string[] };
+/** Serialisable copy of the whole store (used by the browser demo to persist in localStorage). */
+export type MemorySnapshot = {
+  v: 1;
+  entries: Array<
+    | { k: string; t: 'string'; v: string; e?: number }
+    | { k: string; t: 'hash'; v: Array<[string, string]>; e?: number }
+    | { k: string; t: 'zset'; v: Array<[string, number]>; e?: number }
+  >;
+};
+
+export type MemoryStore = Store & {
+  clear(): void;
+  keys(): string[];
+  snapshot(): MemorySnapshot;
+  restore(snap: MemorySnapshot): void;
+};
 
 export const createMemoryStore = (
   clock: () => number = Date.now
@@ -100,6 +115,33 @@ export const createMemoryStore = (
       expiresAt.clear();
     },
     keys: () => [...data.keys()].filter((k) => live(k) !== undefined),
+    snapshot: () => {
+      const entries: MemorySnapshot['entries'] = [];
+      for (const k of [...data.keys()]) {
+        const entry = live(k);
+        if (entry === undefined) continue;
+        const exp = expiresAt.get(k);
+        const e = exp === undefined ? {} : { e: exp };
+        if (entry.kind === 'string')
+          entries.push({ k, t: 'string', v: entry.value, ...e });
+        else if (entry.kind === 'hash')
+          entries.push({ k, t: 'hash', v: [...entry.value], ...e });
+        else entries.push({ k, t: 'zset', v: [...entry.value], ...e });
+      }
+      return { v: 1, entries };
+    },
+    restore: (snap) => {
+      data.clear();
+      expiresAt.clear();
+      for (const item of snap.entries) {
+        if (item.t === 'string')
+          data.set(item.k, { kind: 'string', value: item.v });
+        else if (item.t === 'hash')
+          data.set(item.k, { kind: 'hash', value: new Map(item.v) });
+        else data.set(item.k, { kind: 'zset', value: new Map(item.v) });
+        if (item.e !== undefined) expiresAt.set(item.k, item.e);
+      }
+    },
 
     get: async (key) => getString(key),
     mGet: async (keys) =>

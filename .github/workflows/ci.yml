@@ -23,12 +23,14 @@ jobs:
       - name: Validate devvit.json
         run: npm run validate:config
       - name: Type check
-        run: npm run test:types && npm run test:local
+        run: npm run test:types && npm run test:local && npm run test:web
       - name: Lint
         run: npm run lint
       - name: Unit tests
         run: npm run test:unit
       - name: Build
         run: npm run build
+      - name: Build web demo (GitHub Pages)
+        run: npm run build:pages
       - name: Bundle size budget
         run: node tools/check-size.mjs

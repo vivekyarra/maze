@@ -17,7 +17,9 @@
     "test:local": "tsc -p tools/tsconfig.local.json",
     "test:unit": "node --import tsx --test \"src/**/*.test.ts\"",
     "local": "vite build && tsx tools/local-server.ts",
-    "check": "npm run test:types && npm run lint && npm run test:unit && npm run build"
+    "check": "npm run test:types && npm run lint && npm run test:unit && npm run build",
+    "build:pages": "vite build -c tools/vite.pages.config.ts",
+    "test:web": "tsc -p tools/tsconfig.web.json"
   },
   "engines": {
     "node": ">=22.6.0"
