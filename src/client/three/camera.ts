@@ -131,10 +131,21 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     const scripted = inp.noClip || inp.cine === true;
     let yawTarget = (he > 0 ? inp.yaw : follow) + sideK + Math.PI * he;
     if (!scripted && he <= 0) yawTarget = roomyYaw(inp.x, inp.z, yawTarget, grid, MIN_DIST + 0.12);
-    yaw = instant || he > 0 ? yawTarget : yaw + wrapAngle(yawTarget - yaw) * damp(inp.trailYaw === undefined ? 5.5 : 8, dt);
+    const want = lerp(inp.back ?? BACK, HERO_BACK, he);
+    if (instant || he > 0) yaw = yawTarget;
+    else {
+      let rate = inp.trailYaw === undefined ? 5.5 : 8;
+      if (!scripted && grid) {
+        // the eased swing is about to drag the camera across a wall or corner post while the
+        // place it is heading for has room: hurry up instead of squeezing in on Pebble
+        const here = clampDist(inp.x, inp.z, Math.sin(yaw), Math.cos(yaw), grid, want);
+        const there = clampDist(inp.x, inp.z, Math.sin(yawTarget), Math.cos(yawTarget), grid, want);
+        rate += 34 * clamp((there - here) / want, 0, 1);
+      }
+      yaw += wrapAngle(yawTarget - yaw) * damp(rate, dt);
+    }
     const bx = Math.sin(yaw);
     const bz = Math.cos(yaw);
-    const want = lerp(inp.back ?? BACK, HERO_BACK, he);
     const ahead = inp.lookAhead ?? LOOK_AHEAD;
     const maxD = inp.noClip ? want : clampDist(inp.x, inp.z, bx, bz, grid, want);
     if (instant) dist = maxD;
@@ -222,8 +233,9 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
       pitchS = pitch;
       heightS = hc;
     } else {
-      pitchS += (pitch - pitchS) * damp(7, dt);
-      heightS += (hc - heightS) * damp(7, dt);
+      // tip down / come down quickly when the walls close in (Pebble must not slip out of frame), relax slowly
+      pitchS += (pitch - pitchS) * damp(pitch > pitchS ? 18 : 6, dt);
+      heightS += (hc - heightS) * damp(hc < heightS ? 18 : 6, dt);
     }
     const camY = lerp(heightS, HERO_H + hop, he) + inp.lift;
     pos.set(inp.x + bx * d + rx * sh, camY, inp.z + bz * d + rz * sh);

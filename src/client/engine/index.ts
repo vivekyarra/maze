@@ -65,6 +65,9 @@ export type EngineDebug = {
   step: (dt: number, n?: number) => void;
   /** Follow camera: distance behind Pebble, downward pitch (rad), height, world position. */
   camera: () => { dist: number; pitch: number; height: number; x: number; y: number; z: number };
+  programs: () => string[];
+  /** Pin the camera at [x, y, z] looking at [lx, ly, lz] (A/B stills); null releases it. */
+  pose: (p: readonly number[] | null) => void;
   /** Gait probe: world position of each foot (x, y, z) and whether it is planted. */
   feet: () => { x: number; y: number; z: number; planted: boolean }[];
 };
@@ -166,26 +169,55 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   let trailLen = 0;
   const TRAIL_BACK = 3.8;
   const NO_YAW = Number.NaN;
-  /** Yaw towards the point TRAIL_BACK units back along the trail, NaN when the trail is too short. */
+  /** True when the camera could sit anywhere on the straight line from Pebble to (bx, bz). */
+  const rayFree = (bx: number, bz: number): boolean => {
+    if (!grid) return true;
+    const dx = bx - mpos.x;
+    const dz = bz - mpos.z;
+    const len = Math.hypot(dx, dz);
+    const steps = Math.max(1, Math.ceil(len / 0.14));
+    for (let i = 2; i <= steps; i++) {
+      const f = i / steps;
+      if (!grid.pointFree(mpos.x + dx * f, mpos.z + dz * f, 0.3)) return false;
+    }
+    return true;
+  };
+  /**
+   * Yaw towards the furthest point (up to TRAIL_BACK units) back along the trail that the camera
+   * can reach in a straight line: round a corner it stays in the corridor Pebble came from only
+   * while the inner corner post is not in the way, then swings in behind him. NaN = no usable trail.
+   */
   const trailYaw = (): number => {
     let px = mpos.x;
     let pz = mpos.z;
     let acc = 0;
+    let bestX = 0;
+    let bestZ = 0;
+    let bestAcc = 0;
     for (let k = 1; k <= trailLen; k++) {
       const i = (trailHead - k + TRAIL_N * 2) % TRAIL_N;
-      const qx = trailX[i] ?? 0;
-      const qz = trailZ[i] ?? 0;
+      let qx = trailX[i] ?? 0;
+      let qz = trailZ[i] ?? 0;
       const seg = Math.hypot(qx - px, qz - pz);
-      if (acc + seg >= TRAIL_BACK && seg > 1e-6) {
+      const last = acc + seg >= TRAIL_BACK && seg > 1e-6;
+      if (last) {
         const f = (TRAIL_BACK - acc) / seg;
-        return Math.atan2(px + (qx - px) * f - mpos.x, pz + (qz - pz) * f - mpos.z);
+        qx = px + (qx - px) * f;
+        qz = pz + (qz - pz) * f;
       }
-      acc += seg;
+      acc = last ? TRAIL_BACK : acc + seg;
+      // every third crumb is enough (they are 0.18 apart); always test the last one
+      if ((last || k % 3 === 0) && acc > 0.5 && rayFree(qx, qz)) {
+        bestX = qx;
+        bestZ = qz;
+        bestAcc = acc;
+      }
+      if (last) break;
       px = qx;
       pz = qz;
     }
     // short trail (start of a run, just turned on the spot): only trust it once it has some length
-    return acc > 1.2 ? Math.atan2(px - mpos.x, pz - mpos.z) : NO_YAW;
+    return bestAcc > 1.2 ? Math.atan2(bestX - mpos.x, bestZ - mpos.z) : NO_YAW;
   };
   const dropTrail = (): void => {
     trailLen = 0;
@@ -466,7 +498,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       compiled = true;
       renderOnce();
     };
-    ready = renderer.compileAsync(scene, camera).then(done, done);
+    ready = kit.compileAsync().then(done, done);
   };
 
   const placeMascotAtRunner = (snapCam: boolean): void => {
@@ -720,6 +752,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   };
 
   let mapAcc = 0;
+  let debugPose: readonly number[] | null = null;
   /** test hook: the rAF loop idles and frames are advanced by hand (deterministic stills) */
   let manual = false;
   const frame = (now: number): void => {
@@ -793,6 +826,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       f.z = maze.exit.y * CELL;
     }
     rig.update(dtReal, f, grid, reduced);
+    if (debugPose) {
+      camera.position.set(debugPose[0] ?? 0, debugPose[1] ?? 0, debugPose[2] ?? 0);
+      camera.lookAt(debugPose[3] ?? 0, debugPose[4] ?? 0, debugPose[5] ?? 0);
+    }
     const ow = rig.overviewWeight();
     const fogFar = lerp(FOG_FAR, 200, ow);
     kit.setFogRange(lerp(FOG_NEAR, 120, ow), fogFar);
@@ -808,7 +845,9 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     maze3d?.update(simTime, escape?.flare ?? 0, camera.position.x, camera.position.z, fogFar + 2);
 
     stepLights(simTime);
-    kit.followShadow(mpos.x, mpos.z);
+    // a standing Pebble (waiting mid-run, ghost at a trap) only breathes: his shadow can skip frames
+    const still = pose.speed < 0.01 && pose.action === 'none' && !death && !escape && !glide && hero <= 0;
+    kit.followShadow(mpos.x, mpos.z, !still);
 
     mapAcc += dtReal;
     if (mapAcc > 0.1) {
@@ -1057,6 +1096,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       for (let i = 0; i < n; i++) tick(dt, i === n - 1);
     },
     camera: () => ({ ...rig.debug(), x: camera.position.x, y: camera.position.y, z: camera.position.z }),
+    pose: (p) => {
+      debugPose = p;
+    },
+    programs: () => (renderer.info.programs ?? []).map((g) => `${g.name}|${g.usedTimes}|${g.cacheKey.replace(/,/g, ";").slice(0, 70)}`),
     feet: () => mascot.feetWorld(),
     info: () => ({
       calls: renderer.info.render.calls,

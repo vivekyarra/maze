@@ -754,6 +754,13 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   placeOnWall(entGroup, maze.start.x, maze.start.y, entDir, 0.03);
   group.add(entGroup);
 
+  // the maze is static: compose every matrix once, never again
+  group.traverse((o) => {
+    o.updateMatrix();
+    o.matrixAutoUpdate = false;
+  });
+  let lastFlare = 0;
+
   const update = (time: number, flare: number, camX: number, camZ: number, far: number): void => {
     wind.value = time;
     for (let i = 0; i < grassChunks.length; i++) {
@@ -771,10 +778,17 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
     const p = 0.85 + Math.sin(time * 2.2) * 0.15;
     haloMat.opacity = Math.min(1, p + flare);
     rayMat.opacity = Math.min(1, 0.22 + Math.sin(time * 1.7) * 0.05 + flare * 0.22);
-    ray.scale.set(1 + flare * 0.3, 1 + flare * 0.2, 1);
-    floorGlow.scale.setScalar(1 + flare * 0.6);
+    if (flare !== lastFlare) {
+      // the only maze objects that ever move: everything else keeps a frozen matrix
+      lastFlare = flare;
+      ray.scale.set(1 + flare * 0.3, 1 + flare * 0.2, 1);
+      floorGlow.scale.setScalar(1 + flare * 0.6);
+      beam.scale.set(1 + flare * 0.5, 1, 1 + flare * 0.5);
+      ray.updateMatrix();
+      floorGlow.updateMatrix();
+      beam.updateMatrix();
+    }
     beamMat.opacity = Math.min(1, 0.32 + Math.sin(time * 1.3) * 0.08 + flare * 0.25);
-    beam.scale.set(1 + flare * 0.5, 1, 1 + flare * 0.5);
     portalMat.color.setScalar(0.9 + Math.sin(time * 3) * 0.06 + flare * 0.3);
   };
 
