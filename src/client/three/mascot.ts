@@ -1,10 +1,13 @@
 // "Pebble": an original round sunshine-yellow ball critter. The ball IS the body (no
 // separate head): a big cute face on the front, two little arms with round hands, two
 // legs with rounded shoe-like feet. Procedural rig:
-//   root(yaw) -> rig(death/dance transforms) -> hips -> torso -> head (the ball + face) / arms
-//                                            -> legs (capsules hip->foot), feet (planted)
-// Gait is distance-driven (stride matches speed, stance feet never slide) and
-// idle/walk/run blend continuously by speed. Springs give secondary motion.
+//   root(yaw) -> rig(death/dance transforms) -> hips -> torso -> head (the ball + face)
+//                                                             -> arms (shoulder -> elbow -> hand)
+//                                            -> legs (two-bone IK hip -> knee -> ankle), feet (planted)
+// The player watches Pebble from behind almost all the time, so the gait is built to read from the
+// rear camera: hips set apart, feet that kick up behind him (soles flash on a run), arms that swing
+// beside the ball rather than into it. Gait is distance-driven (stride matches speed, stance feet
+// never slide) and idle/walk/run blend continuously by speed. Springs give secondary motion.
 import {
   BackSide,
   CanvasTexture,
@@ -25,7 +28,7 @@ import {
 } from 'three';
 import type { TrapType } from '../../shared/rules';
 import { RUN_SPEED, WALK_SPEED } from '../../shared/rules';
-import { CELL, clamp, damp, lerp } from './constants';
+import { CELL, clamp, damp, lerp, wrapAngle } from './constants';
 import { createCanvas, radialTexture } from './textures';
 
 export type MascotAction = 'none' | 'jump' | 'roll';
@@ -69,12 +72,18 @@ export type Mascot = {
 // ---- proportions (world units) ----
 const BALL_R = 0.37; // the round body
 const BALL_SQ = 0.97; // very slight vertical squash
-const HIP_Y = 0.33; // hip joints / body pivot height
+const HIP_Y = 0.36; // hip joints / body pivot height
 const TORSO_Y = -0.08; // ball bottom relative to hips
 const HEAD_Y = BALL_R * BALL_SQ; // ball centre above the torso origin
-const HIP_X = 0.15;
+const HIP_X = 0.18; // hips set apart: both legs show under the ball from behind
+const STANCE_X = 0.2; // feet land a touch wider than the hips
 const FOOT_Y = 0.06;
-const ARM_REST = 0.46; // arms hang this far outward (rad) so the hands clear the silhouette from behind
+const THIGH = 0.15; // hip -> knee
+const SHIN = 0.15; // knee -> ankle
+const ARM_REST = 0.38; // arms hang this far outward (rad) so the hands clear the silhouette from behind
+const UPPER_ARM = 0.125; // shoulder -> elbow
+const FOREARM = 0.15; // elbow -> hand centre
+const ELBOW_REST = 0.3; // relaxed bend (rad)
 
 // palette — identical to the 2D Pebble (src/client/ui/pebble.ts)
 const C_BODY = '#ffd23f';
@@ -240,35 +249,53 @@ export const createMascot = (): Mascot => {
   mouth.lookAt(mp.clone().multiplyScalar(2));
   head.add(mouth);
 
-  // arms: chunky, pivot at the sides of the ball, hanging outward so the round hands read from behind
-  const armGeo = new CapsuleGeometry(0.058, 0.13, 6, 14);
-  armGeo.translate(0, -0.115, 0);
-  const handGeo = new SphereGeometry(0.098, 18, 14);
+  // arms: chunky, pivot at the sides of the ball, hanging outward with a soft elbow so the round
+  // hands read beside the body from behind
+  const armGeo = new CapsuleGeometry(0.064, UPPER_ARM - 0.03, 6, 14);
+  armGeo.translate(0, -UPPER_ARM / 2, 0);
+  const foreGeo = new CapsuleGeometry(0.062, FOREARM - 0.07, 6, 14);
+  foreGeo.translate(0, -(FOREARM - 0.04) / 2, 0);
+  const handGeo = new SphereGeometry(0.104, 18, 14);
   const arms: Group[] = [];
+  const elbows: Group[] = [];
   for (const side of [-1, 1]) {
     const pivot = new Group();
-    pivot.position.set(side * BALL_R * 0.93, HEAD_Y - 0.04, 0.0);
+    pivot.position.set(side * BALL_R * 0.92, HEAD_Y - 0.035, 0.0);
     const limb = new Group();
     limb.rotation.z = side * ARM_REST;
     const arm = ink(new Mesh(armGeo, limbMat));
+    const elbow = new Group();
+    elbow.position.y = -UPPER_ARM;
+    const fore = ink(new Mesh(foreGeo, limbMat));
     const hand = ink(new Mesh(handGeo, limbMat));
-    hand.position.y = -0.26;
-    limb.add(arm, hand);
+    hand.position.y = -FOREARM;
+    hand.scale.set(1, 1.04, 1.08);
+    elbow.add(fore, hand);
+    limb.add(arm, elbow);
     pivot.add(limb);
     torso.add(pivot);
     arms.push(pivot);
+    elbows.push(elbow);
   }
-  // legs (hip->ankle) + big rounded shoe-like feet, planted in rig space
-  const legGeo = new CylinderGeometry(0.068, 0.062, 1, 14);
-  const footGeo = new SphereGeometry(0.112, 20, 14);
+  // legs (hip -> knee -> ankle, solved every frame) + big rounded shoe-like feet, planted in rig space
+  const thighGeo = new CylinderGeometry(0.096, 0.088, 1, 14);
+  const shinGeo = new CylinderGeometry(0.088, 0.078, 1, 14);
+  const kneeGeo = new SphereGeometry(0.089, 14, 10);
+  const footGeo = new SphereGeometry(0.118, 20, 14);
   footGeo.scale(1.0, 0.6, 1.4);
   footGeo.translate(0, 0.0, -0.045);
-  const legs: Mesh[] = [];
+  const thighs: Mesh[] = [];
+  const shins: Mesh[] = [];
+  const knees: Mesh[] = [];
   const feet: Group[] = [];
   for (let i = 0; i < 2; i++) {
-    const leg = ink(new Mesh(legGeo, legMat));
-    rig.add(leg);
-    legs.push(leg);
+    const thigh = ink(new Mesh(thighGeo, legMat));
+    const shin = ink(new Mesh(shinGeo, legMat));
+    const knee = ink(new Mesh(kneeGeo, legMat));
+    rig.add(thigh, shin, knee);
+    thighs.push(thigh);
+    shins.push(shin);
+    knees.push(knee);
     const foot = new Group();
     foot.add(ink(new Mesh(footGeo, footMat)));
     rig.add(foot);
@@ -289,7 +316,7 @@ export const createMascot = (): Mascot => {
   shadow.renderOrder = 1;
   root.add(shadow);
 
-  const geos = [ballGeo, eyeGeo, shineGeo, cheekGeo, mouthGeo, armGeo, handGeo, legGeo, footGeo, shadowGeo];
+  const geos = [ballGeo, eyeGeo, shineGeo, cheekGeo, mouthGeo, armGeo, foreGeo, handGeo, thighGeo, shinGeo, kneeGeo, footGeo, shadowGeo];
 
   // ---------- animation state ----------
   let phase = 0; // gait cycle 0..1 (two steps)
@@ -309,6 +336,10 @@ export const createMascot = (): Mascot => {
   let deathEvents = 0;
   let prevAction: MascotAction = 'none';
   let rollSpin = 0;
+  let rollGoal = 0;
+  let rollU = 0;
+  let leanT = 0;
+  let leanS = 0;
   let blinkT = 2;
   let ghost = false;
   let greetK = 0;
@@ -321,34 +352,60 @@ export const createMascot = (): Mascot => {
   const tmpA = new Vector3();
   const tmpB = new Vector3();
   const tmpC = new Vector3();
+  const tmpD = new Vector3();
+  const tmpE = new Vector3();
+  const tmpF = new Vector3();
   const UP = new Vector3(0, 1, 0);
   const XAXIS = new Vector3(1, 0, 0);
   let listener: ((e: MascotEvent, intensity: number) => void) | null = null;
   const emit = (e: MascotEvent, i: number): void => listener?.(e, i);
 
   /** Feet targets in rig space: [x, y, z] per foot. */
-  const footPos: [Vector3, Vector3] = [new Vector3(-HIP_X, FOOT_Y, 0), new Vector3(HIP_X, FOOT_Y, 0)];
+  const footPos: [Vector3, Vector3] = [new Vector3(-STANCE_X, FOOT_Y, 0), new Vector3(STANCE_X, FOOT_Y, 0)];
   /** Foot pitch (toe up > 0) per foot: toe-off / heel-strike roll. */
   const footPitch: [number, number] = [0, 0];
   const footDown: [boolean, boolean] = [true, true];
+  // limb pose at the end of a jump / roll: blended back into the gait so nothing pops on landing
+  const heldFoot: [Vector3, Vector3] = [new Vector3(), new Vector3()];
+  const heldPitch: [number, number] = [0, 0];
+  const heldArm: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  let heldK = 0;
+
+  /** Stretches a unit cylinder from a (top) to b (bottom). */
+  const segment = (m: Mesh, a: Vector3, b: Vector3): void => {
+    const len = a.distanceTo(b);
+    m.position.copy(a).add(b).multiplyScalar(0.5);
+    if (len > 1e-4) m.quaternion.setFromUnitVectors(UP, tmpE.copy(a).sub(b).divideScalar(len));
+    m.scale.set(1, Math.max(0.01, len), 1);
+  };
 
   const placeLegs = (): void => {
-    // hip joints in rig space (approximate hips rotation by its position + roll)
+    // two-bone IK in rig space: hip (follows the hips group) -> knee (bends forward and a little
+    // outward) -> ankle. Past full reach the leg stretches like rubber hose instead of popping.
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
       const foot = feet[i];
-      const leg = legs[i];
+      const thigh = thighs[i];
+      const shin = shins[i];
+      const knee = knees[i];
       const fp = footPos[i];
-      if (!foot || !leg || !fp) continue;
+      if (!foot || !thigh || !shin || !knee || !fp) continue;
       foot.position.copy(fp);
-      foot.rotation.x = footPitch[i] ?? 0;
+      foot.rotation.set(footPitch[i] ?? 0, -side * 0.16, 0);
       tmpA.set(side * HIP_X, 0.0, 0.02).applyEuler(hips.rotation).add(hips.position);
-      tmpB.copy(fp).setY(fp.y + 0.025);
-      const len = tmpA.distanceTo(tmpB);
-      leg.position.copy(tmpA).add(tmpB).multiplyScalar(0.5);
-      leg.quaternion.setFromUnitVectors(UP, tmpC.copy(tmpA).sub(tmpB).normalize());
-      leg.scale.set(1, Math.max(0.01, len), 1);
-      leg.visible = len > 0.04;
+      tmpB.set(fp.x, fp.y + 0.03, fp.z + 0.015);
+      tmpC.copy(tmpB).sub(tmpA);
+      const d = tmpC.length();
+      tmpD.copy(tmpA).add(tmpB).multiplyScalar(0.5);
+      if (d > 1e-4 && d < (THIGH + SHIN) * 0.995) {
+        tmpC.divideScalar(d);
+        tmpF.set(side * 0.3, 0.1, -1).applyEuler(hips.rotation);
+        tmpF.addScaledVector(tmpC, -tmpF.dot(tmpC));
+        if (tmpF.lengthSq() > 1e-6) tmpD.addScaledVector(tmpF.normalize(), Math.sqrt(Math.max(0, THIGH * THIGH - (d * d) / 4)));
+      }
+      knee.position.copy(tmpD);
+      segment(thigh, tmpA, tmpD);
+      segment(shin, tmpD, tmpB);
     }
   };
 
@@ -365,23 +422,36 @@ export const createMascot = (): Mascot => {
     head.rotation.set(0, 0, 0);
     head.scale.set(1, 1, 1);
     for (const a of arms) a.rotation.set(0, 0, 0);
+    for (const e of elbows) e.rotation.set(ELBOW_REST, 0, 0);
     mouth.scale.set(1, 1, 1);
-    footPos[0].set(-HIP_X, FOOT_Y, 0);
-    footPos[1].set(HIP_X, FOOT_Y, 0);
+    footPos[0].set(-STANCE_X, FOOT_Y, 0);
+    footPos[1].set(STANCE_X, FOOT_Y, 0);
     for (const f of feet) f.scale.set(1, 1, 1);
     footPitch[0] = 0;
     footPitch[1] = 0;
   };
 
+  const hermite = (p0: number, m0: number, p1: number, m1: number, t: number): number => {
+    const t2 = t * t;
+    const t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * p0 + (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) * p1 + (t3 - t2) * m1;
+  };
+
   const gait = (dt: number, time: number, pose: MascotPose): void => {
     const v = pose.speed; // cells/s
     const vu = v * CELL; // units/s
-    moveAmt = lerp(moveAmt, clamp(v / 0.9, 0, 1), damp(14, dt));
-    runAmt = lerp(runAmt, clamp((v - WALK_SPEED) / (RUN_SPEED - WALK_SPEED), 0, 1), damp(8, dt));
-    // a springy jog (6.8 footfalls/s) that opens into a bounding run with real air time (7.6/s):
-    // long strides keep the cadence readable at Pebble's ground speed instead of a blur of feet
+    moveAmt = lerp(moveAmt, clamp(v / 0.9, 0, 1), damp(12, dt));
+    runAmt = lerp(runAmt, clamp((v - WALK_SPEED) / (RUN_SPEED - WALK_SPEED), 0, 1), damp(7, dt));
+    const m = moveAmt;
+    const r = runAmt * moveAmt;
+    // a springy jog (6 footfalls/s) that opens into a bounding run with long flights (6.7/s).
+    // Pebble covers ground fast for his size, so each foot is planted only as long as his short
+    // legs can reach (L); the rest of the cycle the foot is in the air, kicked up behind him.
     const stride = lerp(2.2, 3.6, runAmt); // units per full cycle (2 steps)
-    const beta = lerp(0.36, 0.25, runAmt); // stance fraction per foot (< 0.5: both feet leave the ground)
+    const L = lerp(0.42, 0.44, runAmt); // ground covered by a planted foot
+    const beta = L / stride; // stance fraction per foot
+    const front = L * 0.5;
+    const back = L * 0.5;
     const prevPhase = phase;
     phase = (phase + (vu * dt) / stride) % 1;
     // footfalls at phase 0 and 0.5
@@ -389,72 +459,96 @@ export const createMascot = (): Mascot => {
     if (v > 0.25 && pose.action === 'none' && (crossed(prevPhase, phase, 0.5) || crossed(prevPhase, phase, 0.999))) {
       emit('step', clamp(v / RUN_SPEED, 0.3, 1));
     }
-    const L = beta * stride;
-    const lift = lerp(0.11, 0.19, runAmt);
+    const lift = lerp(0.115, 0.25, runAmt);
+    const kickBack = lerp(0.5, 0.95, runAmt);
+    const soleFlash = lerp(0.85, 1.45, runAmt);
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
       const p = (phase + i * 0.5) % 1;
       let f: number;
-      let y: number;
-      footDown[i] = p < beta && moveAmt > 0.5;
+      let y = 0;
+      let pitch: number;
+      let x = lerp(STANCE_X, STANCE_X * 0.94, runAmt);
+      footDown[i] = p < beta && m > 0.5;
       if (p < beta) {
-        f = L / 2 - (p / beta) * L;
-        y = 0;
+        // planted: heel strike, flat, heel peels off as the body passes over
+        const k = p / beta;
+        f = front - k * L;
+        pitch = k < 0.25 ? 0.3 * (1 - k / 0.25) : k > 0.55 ? -0.55 * ((k - 0.55) / 0.45) ** 2 : 0;
       } else {
+        // swing: the foot keeps going back and up (heel towards his bottom, sole at the camera),
+        // then tucks through under the ball and reaches down for the next step
         const s = (p - beta) / (1 - beta);
-        const e = s * s * (3 - 2 * s);
-        f = -L / 2 + e * L;
-        // lift with an extra back-kick early in the swing (the sole flashes at the camera when running)
-        y = Math.sin(s * Math.PI) * (lift + 0.1 * runAmt * (1 - s));
-        footPitch[i] = (-1.15 * (1 - s) + 0.55 * s) * Math.sin(s * Math.PI) * moveAmt * (0.55 + 0.6 * runAmt);
+        f = hermite(-back, -kickBack, front, -0.45, s);
+        y = Math.sin(Math.pow(s, 0.7) * Math.PI) * lift;
+        const k = s < 0.25 ? s / 0.25 : (s - 0.25) / 0.75;
+        const e = k * k * (3 - 2 * k);
+        pitch = s < 0.25 ? lerp(-0.55, -soleFlash, e) : lerp(-soleFlash, 0.3, e);
+        x += 0.04 * Math.sin(s * Math.PI);
       }
+      footPitch[i] = pitch * m;
       const fp = footPos[i];
-      if (fp) fp.set(side * HIP_X * lerp(1, 0.85, runAmt), FOOT_Y + y * moveAmt, -f * moveAmt);
+      if (fp) fp.set(side * x, FOOT_Y + y * m, -f * m);
     }
     // body: one arc per step, lowest as the planted foot passes under him (he loads the leg),
     // highest in the middle of the flight between footfalls
-    const bobA = lerp(0.055, 0.12, runAmt) * moveAmt;
-    const stepU = phase - beta / 2;
-    const bob = (0.5 - 0.5 * Math.cos(stepU * Math.PI * 4)) * bobA;
+    const u = phase - beta / 2; // 0 = the left foot is right under him
+    const stepC = Math.cos(u * Math.PI * 4); // +1 mid-stance, -1 mid-flight
+    const bob = (0.5 - 0.5 * stepC) * lerp(0.05, 0.1, runAmt) * m;
     const accel = dt > 0 ? (v - prevSpeed) / dt : 0;
     prevSpeed = v;
-    hips.position.y = HIP_Y + bob - 0.02 * runAmt * moveAmt;
-    // weight shifts over the planted foot (left foot = phase 0), shoulders counter-rotate
-    const sway = Math.cos(stepU * Math.PI * 2);
-    hips.rotation.z = -sway * 0.07 * moveAmt * (1 - 0.5 * runAmt) + clamp(pose.yawRate * 0.045, -0.24, 0.24);
-    hips.rotation.y = Math.sin(stepU * Math.PI * 2) * 0.1 * moveAmt;
-    hips.rotation.x = -(0.06 * moveAmt + 0.22 * runAmt * moveAmt) - clamp(accel * 0.012, -0.14, 0.14);
+    const idle = 1 - m;
+    idleTime = m < 0.05 ? idleTime + dt : 0;
+    const settle = Math.min(1, idleTime);
+    hips.position.y = HIP_Y + bob - (0.012 + 0.022 * runAmt) * m;
+    // waddle: his weight shifts over the planted foot and he tips towards it; shoulders counter-rotate
+    const sway = Math.cos(u * Math.PI * 2); // +1 on the left foot
+    hips.position.x = -sway * lerp(0.034, 0.02, runAmt) * m + Math.sin(idleTime * 0.7) * 0.012 * idle * settle;
+    hips.rotation.z = sway * lerp(0.075, 0.045, runAmt) * m + clamp(pose.yawRate * 0.05, -0.27, 0.27);
+    hips.rotation.y = Math.sin(u * Math.PI * 2) * 0.12 * m;
+    leanT = -(0.05 * m + 0.27 * r) - clamp(accel * 0.012, -0.14, 0.14);
     torso.rotation.y = -hips.rotation.y * 0.6;
-    // arms swing opposite to the legs: the left arm is furthest back as the left foot lands in
-    // front. A stiff spring keeps the swing crisp at this cadence (a soft one lags half a step behind).
-    const swing = -Math.sin(stepU * Math.PI * 2) * lerp(0.75, 1.1, runAmt) * moveAmt;
-    const lagged = spring(armLag, swing, 1500, 46, dt);
-    const al = arms[0];
-    const ar = arms[1];
-    if (al && ar) {
-      al.rotation.x = -lagged + 0.35 * runAmt * moveAmt;
-      ar.rotation.x = lagged + 0.35 * runAmt * moveAmt;
-      // wings also lift outward on each step so the swing reads from behind
-      const stepLift = moveAmt * (1 - runAmt) * (0.12 + 0.12 * (0.5 - 0.5 * Math.cos(stepU * Math.PI * 4)));
-      const flap = runAmt * moveAmt * (0.3 + 0.12 * Math.sin(stepU * Math.PI * 4)) + stepLift;
-      al.rotation.z = -flap;
-      ar.rotation.z = flap;
-    }
-    // idle: breathing + occasional glance around
-    const idle = 1 - moveAmt;
-    idleTime = moveAmt < 0.05 ? idleTime + dt : 0;
+    // arms swing opposite to the legs (left arm back as the left foot lands in front), about his
+    // sideways axis so the hands stay beside the ball, flaring out a little on the back swing and
+    // folding at the elbow on the way forward. A stiff spring adds follow-through when he stops.
+    const sw = spring(armLag, Math.cos((phase - 0.03) * Math.PI * 2) * m, 1500, 46, dt);
+    const amp = lerp(0.62, 0.95, runAmt);
     const breath = Math.sin(time * 2.4) * 0.022 * idle;
+    for (let i = 0; i < 2; i++) {
+      const side = i === 0 ? -1 : 1;
+      const arm = arms[i];
+      const elbow = elbows[i];
+      if (!arm || !elbow) continue;
+      const fwd = side * sw; // +1 = this arm is forward
+      arm.rotation.x = fwd * amp + 0.12 * r + Math.sin(time * 2.4 + i * 1.3) * 0.035 * idle;
+      arm.rotation.z = side * (lerp(0.06, 0.2, runAmt) * m + 0.14 * Math.max(0, -fwd) + breath * 2.2);
+      elbow.rotation.x = ELBOW_REST + lerp(0.22, 0.95, runAmt) * m + 0.4 * Math.max(0, fwd);
+    }
+    // idle: breathing + an occasional look around (he turns far enough to show his cheek from behind)
     torso.scale.set(1 - breath * 0.5, 1 + breath, 1 - breath * 0.5);
-    const glance = idleTime > 2.5 ? Math.sin((idleTime - 2.5) * 0.9) * 0.45 * Math.min(1, (idleTime - 2.5) * 0.7) : 0;
-    head.rotation.y = glance;
-    // secondary: head lags behind accelerations, body jiggles on footfalls
-    const hp = spring(headPitch, clamp(accel * 0.02, -0.25, 0.25) + 0.08 * runAmt * moveAmt, 170, 13, dt);
-    head.rotation.x = hp;
-    head.rotation.z = spring(headRoll, -hips.rotation.z * 0.8, 150, 12, dt);
-    const j = spring(jiggle, -bob * 1.6, 320, 10, dt);
+    const gt = idleTime - 2.2;
+    let glance = 0;
+    if (gt > 0) {
+      const g = Math.sin(gt * 1.15);
+      const a = clamp((Math.abs(g) - 0.15) / 0.55, 0, 1);
+      glance = Math.sign(g) * a * a * (3 - 2 * a) * Math.min(1, gt * 1.5) * (1 - greetK);
+    }
+    head.rotation.y = glance * 0.72;
+    torso.rotation.y += glance * 0.3;
+    // secondary: head lags behind accelerations, the ball squashes on each footfall and
+    // stretches in flight, and wobbles when he sets off or stops
+    const hp = spring(headPitch, clamp(accel * 0.02, -0.25, 0.25) + 0.06 * r, 170, 13, dt);
+    head.rotation.x = hp + stepC * 0.025 * m;
+    head.rotation.z = spring(headRoll, -hips.rotation.z * 0.6, 150, 12, dt);
+    const j = spring(jiggle, clamp(accel * 0.003, -0.1, 0.1), 260, 9, dt) - stepC * lerp(0.028, 0.065, runAmt) * m;
     torso.scale.y *= 1 + j;
     torso.scale.x *= 1 - j * 0.5;
     torso.scale.z *= 1 - j * 0.5;
+  };
+
+  const smooth01 = (t: number): number => {
+    const k = clamp(t, 0, 1);
+    return k * k * (3 - 2 * k);
   };
 
   const update = (dt: number, time: number, pose: MascotPose): void => {
@@ -477,61 +571,126 @@ export const createMascot = (): Mascot => {
     gait(dt, time, pose);
 
     let hopY = 0;
+    let spinX = 0;
     if (pose.action === 'jump') {
       const u = pose.actionU;
+      let air = 1;
       if (u < 0.1) {
-        // anticipation crouch
+        // anticipation: squat, arms thrown back
         const k = Math.sin((u / 0.1) * Math.PI * 0.5);
-        hips.position.y -= 0.08 * k;
-        torso.scale.set(1 + 0.1 * k, 1 - 0.14 * k, 1 + 0.1 * k);
-        for (const a of arms) a.rotation.x = 0.8 * k;
-        head.rotation.x = 0.15 * k;
+        air = k;
+        hips.position.y -= 0.09 * k;
+        torso.scale.set(torso.scale.x * (1 + 0.1 * k), torso.scale.y * (1 - 0.14 * k), torso.scale.z * (1 + 0.1 * k));
+        for (let i = 0; i < 2; i++) {
+          const side = i === 0 ? -1 : 1;
+          const arm = arms[i];
+          const elbow = elbows[i];
+          if (!arm || !elbow) continue;
+          arm.rotation.x = lerp(arm.rotation.x, -0.95, k);
+          arm.rotation.z = lerp(arm.rotation.z, side * 0.3, k);
+          elbow.rotation.x = lerp(elbow.rotation.x, 0.45, k);
+        }
+        head.rotation.x += 0.12 * k;
       } else {
         const a = clamp((u - 0.1) / 0.84, 0, 1);
         hopY = 4 * 0.9 * a * (1 - a);
         const st = a < 0.45 ? lerp(1.14, 1.0, a / 0.45) : lerp(1.0, 1.05, (a - 0.45) / 0.55);
         torso.scale.set(1 / Math.sqrt(st), st, 1 / Math.sqrt(st));
-        if (pose.hold) {
-          hips.rotation.z += Math.sin(time * 9) * 0.06;
-          hopY += Math.sin(time * 5) * 0.03;
-        }
-        for (let i = 0; i < arms.length; i++) {
+        if (pose.hold) hopY += Math.sin(time * 5) * 0.03;
+        // arms fly up in a V on the way up and float back down to his sides for the landing
+        const up = 1 - smooth01((a - 0.3) / 0.65);
+        const flutter = pose.hold ? Math.sin(time * 15) * 0.22 : 0;
+        // knees up: feet tuck up behind him (soles to the camera), then reach for the ground
+        const tuck = Math.pow(Math.sin(a * Math.PI), 0.8);
+        const reach = smooth01((a - 0.72) / 0.28);
+        for (let i = 0; i < 2; i++) {
+          const side = i === 0 ? -1 : 1;
           const arm = arms[i];
-          if (!arm) continue;
-          arm.rotation.z = (i === 0 ? -1 : 1) * (lerp(1.3, 0.8, a) + Math.sin(time * 28) * 0.45);
-          arm.rotation.x = -0.2;
+          const elbow = elbows[i];
+          if (arm && elbow) {
+            arm.rotation.z = side * (lerp(0.85, 2.2, up) + flutter);
+            arm.rotation.x = lerp(0.1, -0.12, up);
+            elbow.rotation.x = lerp(0.55, 0.2, up);
+          }
+          footPos[i]?.set(side * STANCE_X * (1 + 0.1 * tuck), FOOT_Y + (i === 0 ? 0.17 : 0.13) * tuck, (i === 0 ? 0.1 : 0.17) * tuck - 0.05 * reach);
+          footPitch[i] = -1.05 * tuck + 0.3 * reach;
         }
-        // tuck legs, then reach for the ground
-        const tuck = Math.sin(a * Math.PI);
-        footPos[0].set(-HIP_X, FOOT_Y + 0.12 * tuck, -0.08 * tuck);
-        footPos[1].set(HIP_X, FOOT_Y + 0.08 * tuck, 0.06 * tuck);
         head.rotation.x = lerp(-0.2, 0.15, a);
       }
-      hips.rotation.x = -0.12;
-      hips.rotation.z = 0;
+      leanT = lerp(leanT, -0.12, air);
+      hips.rotation.z *= 1 - air;
+      hips.rotation.y *= 1 - air;
+      hips.position.x *= 1 - air;
+      if (pose.hold) hips.rotation.z += Math.sin(time * 9) * 0.06;
     } else if (pose.action === 'roll') {
       const u = pose.actionU;
-      const curl = u < 0.15 ? u / 0.15 : u > 0.86 ? (1 - u) / 0.14 : 1;
-      rollSpin = pose.hold ? rollSpin + dt * 9 : u * Math.PI * 4;
+      const curl = smooth01(u < 0.15 ? u / 0.15 : u > 0.86 ? (1 - u) / 0.14 : 1);
+      // he rolls forward a whole number of turns, so he comes out of the ball the right way up
+      if (prevAction !== 'roll') {
+        rollSpin = 0;
+        rollGoal = Math.PI * 4;
+        rollU = u;
+      }
+      if (pose.hold) {
+        rollSpin += dt * 10;
+        rollGoal = Math.ceil((rollSpin + Math.PI) / (Math.PI * 2)) * Math.PI * 2;
+      } else if (u >= 0.88) rollSpin = rollGoal;
+      else rollSpin += (rollGoal - rollSpin) * Math.min(1, Math.max(0, u - rollU) / (0.88 - u));
+      rollU = u;
+      spinX = -rollSpin;
+      leanT = 0;
       const ballR = BALL_R + 0.02;
-      hips.position.y = lerp(HIP_Y, ballR, curl);
-      hips.rotation.set(-rollSpin * curl, 0, 0);
+      hips.position.set(hips.position.x * (1 - curl), lerp(hips.position.y, ballR, curl), 0);
+      hips.rotation.y *= 1 - curl;
+      hips.rotation.z *= 1 - curl;
       // centre the ball on the hips so it rolls about its own centre
       torso.position.y = lerp(TORSO_Y, -HEAD_Y, curl);
+      torso.rotation.y *= 1 - curl;
       torso.scale.set(1 + 0.04 * curl, 1 - 0.06 * curl, 1 + 0.04 * curl);
-      for (let i = 0; i < arms.length; i++) {
-          const a = arms[i];
-          if (!a) continue;
-        a.rotation.x = 1.4 * curl;
-        a.rotation.z = (i === 0 ? 1 : -1) * 0.5 * curl;
-      }
-      // feet tuck against the ball and spin with it
       for (let i = 0; i < 2; i++) {
         const side = i === 0 ? -1 : 1;
-        tmpA.set(side * 0.1, -0.2, -0.12).applyAxisAngle(XAXIS, -rollSpin * curl);
-        const tucked = tmpA.add(hips.position);
+        const arm = arms[i];
+        const elbow = elbows[i];
+        if (arm && elbow) {
+          // arms hug the ball
+          arm.rotation.x = lerp(arm.rotation.x, 1.3, curl);
+          arm.rotation.z = lerp(arm.rotation.z, -side * 0.38, curl);
+          elbow.rotation.x = lerp(elbow.rotation.x, 1.5, curl);
+        }
+        // feet tuck against the ball and spin with it
+        tmpA.set(side * 0.15, -0.26, -0.13).applyAxisAngle(XAXIS, spinX);
+        tmpA.y += ballR;
+        footPos[i]?.lerp(tmpA, curl);
+        footPitch[i] = lerp(footPitch[i] ?? 0, wrapAngle(spinX), curl);
+      }
+    }
+    leanS = lerp(leanS, leanT, damp(22, dt));
+    hips.rotation.x = leanS + spinX;
+    // landing: carry the limbs from where the jump / roll left them back into the gait
+    if (pose.action !== 'none') {
+      heldK = 1;
+      for (let i = 0; i < 2; i++) {
         const fp = footPos[i];
-        if (fp) fp.lerp(tucked, curl);
+        if (fp) heldFoot[i]?.copy(fp);
+        heldPitch[i] = footPitch[i] ?? 0;
+        heldArm[i * 3] = arms[i]?.rotation.x ?? 0;
+        heldArm[i * 3 + 1] = arms[i]?.rotation.z ?? 0;
+        heldArm[i * 3 + 2] = elbows[i]?.rotation.x ?? 0;
+      }
+    } else if (heldK > 0) {
+      heldK = Math.max(0, heldK - dt / 0.14);
+      const w = smooth01(heldK);
+      for (let i = 0; i < 2; i++) {
+        const hf = heldFoot[i];
+        const arm = arms[i];
+        const elbow = elbows[i];
+        if (hf) footPos[i]?.lerp(hf, w);
+        footPitch[i] = lerp(footPitch[i] ?? 0, heldPitch[i] ?? 0, w);
+        if (arm) {
+          arm.rotation.x = lerp(arm.rotation.x, heldArm[i * 3] ?? 0, w);
+          arm.rotation.z = lerp(arm.rotation.z, heldArm[i * 3 + 1] ?? 0, w);
+        }
+        if (elbow) elbow.rotation.x = lerp(elbow.rotation.x, heldArm[i * 3 + 2] ?? 0, w);
       }
     }
     if (prevAction !== 'none' && pose.action === 'none') {
@@ -545,6 +704,11 @@ export const createMascot = (): Mascot => {
       hips.position.y -= 0.06 * k;
       torso.scale.set(torso.scale.x * (1 + 0.1 * k), torso.scale.y * (1 - 0.15 * k), torso.scale.z * (1 + 0.1 * k));
       head.rotation.x += 0.15 * k;
+      // arms pop out for balance
+      for (let i = 0; i < 2; i++) {
+        const arm = arms[i];
+        if (arm) arm.rotation.z += (i === 0 ? -1 : 1) * 0.35 * k;
+      }
       if (landT > 0.22) landT = -1;
     }
     rig.position.y += hopY;
@@ -753,6 +917,9 @@ export const createMascot = (): Mascot => {
     danceLands = 0;
     landT = -1;
     prevAction = 'none';
+    heldK = 0;
+    leanS = 0;
+    leanT = 0;
     skin.color.set('#ffffff');
     limbMat.color.set(C_BODY);
     legMat.color.set(C_LEG);
