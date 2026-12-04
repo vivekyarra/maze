@@ -7,9 +7,12 @@ import {
   generateMaze,
 } from '../../shared/maze/generate';
 import {
+  firstTurnIndex,
   measureMaze,
+  openingCells,
   qualityLimits,
   scoreMaze,
+  shortestRoute,
   straightApproach,
 } from '../../shared/maze/quality';
 import { Rng, hashString } from '../../shared/maze/rng';
@@ -172,7 +175,7 @@ describe('generateMaze', () => {
       );
       onPathAt.sort((x, y) => x - y);
       const first = onPathAt[0] ?? -1;
-      assert.ok(first >= 4 && first <= 8, `first trap at step ${first}`);
+      assert.ok(first >= 4 && first <= 12, `first trap at step ${first}`);
       // ids are in walking order (by distance from the start)
       const ds = m.traps.map((t) => dist[t.y * m.size + t.x] ?? 0);
       assert.deepEqual(
@@ -341,7 +344,10 @@ describe('maze quality gate', () => {
       const m = generateMaze(seed);
       const metrics = measureMaze(m);
       // At least 3 cells of open corridor straight ahead of the entrance (never a wall in your face).
-      assert.ok(metrics.startRun >= limits.minStartRun, `${seed}: ${metrics.startRun}`);
+      assert.ok(
+        metrics.startRun >= limits.minStartRun,
+        `${seed}: ${metrics.startRun}`
+      );
       assert.ok(limits.minStartRun >= 3);
       let x = m.start.x;
       let y = m.start.y;
@@ -353,9 +359,12 @@ describe('maze quality gate', () => {
       if (metrics.startRun >= 4) roomy++;
       // The first trap on the route is reached within ~6 s of walking (2.2 cells/s) and never
       // sits inside the opening cells.
-      assert.ok(metrics.firstTrapIndex >= 3 && metrics.firstTrapIndex / WALK_SPEED <= 6, seed);
+      assert.ok(
+        metrics.firstTrapIndex >= 3 && metrics.firstTrapIndex / WALK_SPEED <= 6,
+        seed
+      );
     }
-    // The longer opening direction is preferred, so most mazes get 4+ cells.
+    // The carved opening corridor prefers 4 cells, so most mazes get 4+.
     assert.ok(roomy > SEEDS.length * 0.5, String(roomy));
     // A maze facing a wall two cells in fails the gate with a readable reason.
     const m = generateMaze('gate-check');
@@ -365,7 +374,162 @@ describe('maze quality gate', () => {
     const ay = m.start.y - (m.startDir === 0 ? 2 : 0);
     open[at(ax, ay)] = (open[at(ax, ay)] ?? 0) & ~(1 << m.startDir);
     const q = scoreMaze({ ...m, open });
-    assert.ok(q.issues.some((i) => i.startsWith('opening corridor')), String(q.issues));
+    assert.ok(
+      q.issues.some((i) => i.startsWith('opening corridor')),
+      String(q.issues)
+    );
+  });
+
+  it('keeps the opening corridor trap-free: no trap until after the first turn', () => {
+    const seeds = [
+      ...SEEDS,
+      'trust-me-local-demo',
+      ...Array.from(
+        { length: 60 },
+        (_, i) =>
+          `trust-me-web-2026-12-${String((i % 28) + 1).padStart(2, '0')}`
+      ),
+      ...Array.from(
+        { length: 60 },
+        (_, i) =>
+          `0123456789abcdef0123456789abcdef0123456789abcdef|day-2027-01-${String((i % 28) + 1).padStart(2, '0')}`
+      ),
+    ];
+    const afterTurn = new Map<number, number>();
+    for (const seed of seeds) {
+      const m = generateMaze(seed);
+      const at = (c: { x: number; y: number }): number => c.y * m.size + c.x;
+      const trapCells = new Set(m.traps.map(at));
+      // Pebble faces the first step of the route, down a corridor of >= 3 cells.
+      const route = shortestPath(m);
+      const second = route[1];
+      assert.ok(second !== undefined);
+      assert.deepEqual(
+        second,
+        {
+          x: m.start.x + (DX[m.startDir] ?? 0),
+          y: m.start.y + (DY[m.startDir] ?? 0),
+        },
+        seed
+      );
+      // Walk the route up to and including the cell where it first changes direction: no trap.
+      let turnAt = route.length - 1;
+      for (let i = 2; i < route.length; i++) {
+        const a = route[i - 2];
+        const b = route[i - 1];
+        const c = route[i];
+        if (a === undefined || b === undefined || c === undefined) break;
+        if (b.x - a.x !== c.x - b.x || b.y - a.y !== c.y - b.y) {
+          turnAt = i - 1;
+          break;
+        }
+      }
+      for (const c of route.slice(0, turnAt + 1))
+        assert.ok(!trapCells.has(at(c)), `${seed}: trap before the first turn`);
+      // Nothing in a straight line from the entrance holds a trap either (seen from the corridor,
+      // or reached without turning), in every open direction and all the way to the wall.
+      for (const d of DIRS) {
+        let c = m.start;
+        while (isOpen(m, c, d)) {
+          c = { x: c.x + (DX[d] ?? 0), y: c.y + (DY[d] ?? 0) };
+          assert.ok(
+            !trapCells.has(at(c)),
+            `${seed}: trap in the opening corridor`
+          );
+        }
+      }
+      // The metrics agree, and the first trap follows the turn within a few steps.
+      const metrics = measureMaze(m);
+      assert.equal(metrics.firstTurnIndex, turnAt, seed);
+      assert.equal(metrics.firstTurnIndex, firstTurnIndex(shortestRoute(m)));
+      assert.equal(metrics.openingTraps, 0, seed);
+      assert.ok(openingCells(m).has(at(m.start)));
+      assert.ok(metrics.firstTrapIndex > turnAt, seed);
+      assert.ok(
+        metrics.firstTrapAfterTurn >= 1 &&
+          metrics.firstTrapAfterTurn <= limits.maxFirstTrapAfterTurn,
+        `${seed}: first trap ${metrics.firstTrapAfterTurn} steps after the turn`
+      );
+      afterTurn.set(
+        metrics.firstTrapAfterTurn,
+        (afterTurn.get(metrics.firstTrapAfterTurn) ?? 0) + 1
+      );
+      // Still 8-10 traps, half of them meaningfully disguised.
+      assert.ok(m.traps.length >= MIN_TRAPS && m.traps.length <= MAX_TRAPS);
+      assert.equal(
+        m.traps.filter((t) => isMeaningfulDisguise(t.real, t.looks)).length * 2,
+        m.traps.length
+      );
+    }
+    // "Reasonably soon": most first traps sit within 4 steps of the turn.
+    const soon = [1, 2, 3, 4].reduce((n, k) => n + (afterTurn.get(k) ?? 0), 0);
+    assert.ok(soon > seeds.length * 0.7, String([...afterTurn]));
+  });
+
+  it('never returns a raw candidate with a trap in the opening corridor (hard generation rule)', () => {
+    let built = 0;
+    for (let i = 0; i < 3000; i++) {
+      const c = buildCandidate(`raw-${i}`);
+      if (c === null) continue;
+      built++;
+      const q = measureMaze(c);
+      assert.equal(q.openingTraps, 0, `raw-${i}`);
+      assert.ok(q.firstTrapIndex > q.firstTurnIndex, `raw-${i}`);
+      assert.ok(q.startRun >= 3, `raw-${i}`);
+    }
+    assert.ok(built > 100, String(built));
+    // Relaxed fallback sizes obey it too.
+    for (const size of [7, 9, 15]) {
+      for (let i = 0; i < 20; i++) {
+        const m = generateMaze(`size-${i}`, { size });
+        assert.equal(measureMaze(m).openingTraps, 0, `size ${size} #${i}`);
+      }
+    }
+  });
+
+  it('the gate rejects a trap before the first turn, on or off the route', () => {
+    const m = generateMaze('gate-check');
+    assert.equal(scoreMaze(m).ok, true);
+    const route = shortestRoute(m);
+    const turnAt = firstTurnIndex(route);
+    const cell = (i: number): { x: number; y: number } => ({
+      x: i % m.size,
+      y: Math.floor(i / m.size),
+    });
+    // Move the first trap into the opening run (also onto the turn cell itself).
+    for (const at of new Set([Math.min(3, turnAt), turnAt])) {
+      const moved = m.traps.map((t) =>
+        t.id === 0 ? { ...t, ...cell(route[at] ?? 0) } : t
+      );
+      const q = scoreMaze({ ...m, traps: moved });
+      assert.equal(q.ok, false);
+      assert.ok(
+        q.issues.some((i) => i.includes('in the opening corridor')),
+        String(q.issues)
+      );
+    }
+    // A late first trap (long after the turn) fails with its own reason.
+    const dist = distancesFrom(m, m.start);
+    const late = scoreMaze({
+      ...m,
+      traps: m.traps.filter(
+        (t) =>
+          (dist[t.y * m.size + t.x] ?? 0) >
+          turnAt + limits.maxFirstTrapAfterTurn
+      ),
+    });
+    assert.ok(
+      late.issues.some((i) => i.includes('after the first turn')),
+      String(late.issues)
+    );
+    // Every opening cell is rejected as a trap cell, including ones past the route's turn.
+    for (const i of openingCells(m)) {
+      const q = scoreMaze({
+        ...m,
+        traps: [...m.traps.slice(1), { id: 0, ...cell(i) }],
+      });
+      assert.ok(q.metrics.openingTraps === 1 && !q.ok);
+    }
   });
 
   it('retries deterministically with seed:n until a candidate passes', () => {

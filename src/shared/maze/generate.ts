@@ -11,6 +11,8 @@ import {
 } from './types';
 import { Rng } from './rng';
 import {
+  firstTurnIndex,
+  openingCells,
   qualityLimits,
   scoreMaze,
   straightApproach,
@@ -34,6 +36,8 @@ const PATH_TRAP_SHARE = 0.7;
 const MIN_TRAP_DIST = 3;
 /** Consecutive traps are at least this many walking steps apart (2 free cells between them). */
 const MIN_TRAP_GAP = 3;
+/** Length (cells ahead of the entrance) of the carved opening corridor; 4 preferred, never under 3. */
+const OPENING_RUNS: readonly number[] = [3, 4, 4, 4, 5, 5];
 /** Probability the backtracker keeps carving straight when it can (longer, readable corridors). */
 export const STRAIGHT_BIAS = 0.8;
 
@@ -130,7 +134,8 @@ const hasBit = (open: readonly number[], i: number, d: Dir): boolean =>
 const carvePerfectMaze = (
   size: number,
   rng: Rng,
-  straightBias: number
+  straightBias: number,
+  openingRun: number
 ): number[] => {
   const open = new Array<number>(size * size).fill(0);
   const visited = new Array<boolean>(size * size).fill(false);
@@ -139,6 +144,7 @@ const carvePerfectMaze = (
     { cell: first, dir: null },
   ];
   visited[first] = true;
+  let openingDone = openingRun <= 0;
   while (stack.length > 0) {
     const top = stack[stack.length - 1];
     if (top === undefined) break;
@@ -161,10 +167,17 @@ const carvePerfectMaze = (
     }
     const turns = options.filter((d) => d !== top.dir);
     const canGoStraight = top.dir !== null && options.includes(top.dir);
+    // The carve opens with a straight corridor of exactly `openingRun` cells and then turns, so every
+    // maze starts on a readable corridor with its first turn (and, after it, its first trap) close by.
+    const depth = stack.length - 1;
+    const opening = !openingDone && depth <= openingRun;
+    if (depth > openingRun) openingDone = true;
+    const keepStraight =
+      opening && depth > 0
+        ? depth < openingRun || turns.length === 0
+        : turns.length === 0 || rng.chance(straightBias);
     const d: Dir =
-      canGoStraight &&
-      top.dir !== null &&
-      (turns.length === 0 || rng.chance(straightBias))
+      canGoStraight && top.dir !== null && keepStraight
         ? top.dir
         : rng.pick(turns);
     link(open, size, x, y, d);
@@ -465,6 +478,7 @@ const chooseTraps = (
   route: readonly number[],
   startDist: readonly number[],
   exitDist: readonly number[],
+  opening: ReadonlySet<number>,
   limits: QualityLimits
 ): number[] | null => {
   const onRoute = new Set(route);
@@ -475,19 +489,37 @@ const chooseTraps = (
   for (let i = 0; i < size * size; i++) {
     const tier = tierOf(open, size, i);
     if (tier === null || (startDist[i] ?? 0) < MIN_TRAP_DIST) continue;
+    // Hard rule: the opening corridor (every cell straight ahead of the entrance, which includes the
+    // route's opening run and its first turn) never holds a trap, on or off the route.
+    if (opening.has(i)) continue;
     if (onRoute.has(i)) tiers.set(i, tier);
     // Cells on an equally short alternative route count as "on the path": keep them trap-free here so
     // the on-route spacing holds whichever of the shortest routes a player takes.
     else if ((startDist[i] ?? 0) + (exitDist[i] ?? 0) !== total)
       offCandidates.push({ cell: i, tier, offset: offset[i] ?? 0 });
   }
-  const firstIdeal = 5 + rng.int(3);
+  // The first trap comes only after the route's first turn, and soon after it.
+  const turnAt = firstTurnIndex(route);
+  const firstMin = Math.max(
+    MIN_TRAP_DIST,
+    limits.minFirstTrapIndex,
+    turnAt + 1
+  );
+  const firstMax = Math.min(
+    limits.maxFirstTrapIndex,
+    turnAt + limits.maxFirstTrapAfterTurn
+  );
+  if (firstMin > firstMax) return null;
+  const firstIdeal = Math.min(
+    firstMax,
+    Math.max(firstMin, turnAt + 2) + rng.int(3)
+  );
   const endSlack = 2 + rng.int(3);
   const rules = (minGap: number): RouteRules => ({
     minGap,
     maxGap: limits.maxTrapGap,
-    firstMin: Math.max(MIN_TRAP_DIST, limits.minFirstTrapIndex),
-    firstMax: limits.maxFirstTrapIndex,
+    firstMin,
+    firstMax,
     firstIdeal,
     endSlack,
   });
@@ -520,7 +552,12 @@ const buildOnce = (
   rng: Rng,
   limits: QualityLimits
 ): MazeLayout | null => {
-  const open = carvePerfectMaze(size, rng, STRAIGHT_BIAS);
+  const open = carvePerfectMaze(
+    size,
+    rng,
+    STRAIGHT_BIAS,
+    Math.min(rng.pick(OPENING_RUNS), size - 2)
+  );
   addLoops(open, size, rng);
 
   const start: Cell = { x: 0, y: size - 1 };
@@ -534,17 +571,29 @@ const buildOnce = (
 
   const steps = route.length - 1;
   if (steps < limits.minPathLength || steps > limits.maxPathLength) return null;
-  const startOpen = DIRS.filter(
-    (d) => (d === 0 || d === 1) && hasBit(open, startIdx, d)
+  // Pebble faces down the route's opening corridor, which must be long enough (a wall two cells ahead
+  // is a poor first impression) and stays trap-free up to and including the first turn.
+  const second = route[1];
+  const startDir = DIRS.find(
+    (d) => second === idx(size, start.x + (DX[d] ?? 0), start.y + (DY[d] ?? 0))
   );
-  // Face down the longer opening corridor (a wall two cells ahead is a poor first impression).
-  const runs = startOpen.map((d) =>
-    straightRun({ size, open }, start.x, start.y, d)
-  );
-  const longest = Math.max(0, ...runs);
-  if (longest < limits.minStartRun) return null;
+  if (startDir === undefined) return null;
+  if (
+    straightRun({ size, open }, start.x, start.y, startDir) < limits.minStartRun
+  )
+    return null;
   const exitDist = bfs(open, size, [exitIdx]).dist;
-  const placed = chooseTraps(open, size, rng, route, dist, exitDist, limits);
+  const opening = openingCells({ size, open, start });
+  const placed = chooseTraps(
+    open,
+    size,
+    rng,
+    route,
+    dist,
+    exitDist,
+    opening,
+    limits
+  );
   if (placed === null) return null;
 
   placed.sort((a, b) => (dist[a] ?? 0) - (dist[b] ?? 0) || a - b);
@@ -559,9 +608,6 @@ const buildOnce = (
       ...typesFor(cat, rng),
     };
   });
-
-  const facing = startOpen.filter((_, i) => runs[i] === longest);
-  const startDir = facing.length > 0 ? rng.pick(facing) : 0;
 
   return {
     size,
@@ -583,6 +629,7 @@ const relaxedLimits = (size: number): QualityLimits => ({
   minPathLength: 0,
   maxPathLength: Infinity,
   maxFirstTrapIndex: Infinity,
+  maxFirstTrapAfterTurn: Infinity,
   maxTrapGap: Infinity,
   minStartRun: 0,
 });
@@ -623,7 +670,7 @@ export const generateMaze = (
     if (best === null || quality.penalty < best.penalty)
       best = { built, penalty: quality.penalty };
   }
-  // Unreachable for the daily size (p99 ~45 candidates); unusual sizes fall back to relaxed pacing.
+  // Unreachable for the daily size (p99 ~60 candidates, max ~100 seen); unusual sizes fall back to relaxed pacing.
   for (let n = 0; best === null && n < MAX_GENERATION_TRIES; n++) {
     const built = buildOnce(
       size,
