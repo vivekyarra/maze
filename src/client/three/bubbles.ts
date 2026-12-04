@@ -155,6 +155,8 @@ export type BubblesView = {
     mascot: Vector3,
     grid: Grid,
     reducedMotion: boolean,
+    /** Screen pixels at the top covered by the HUD: bubbles slide down below this line. */
+    topInset?: number,
   ) => number;
   setVisible: (on: boolean) => void;
   clear: () => void;
@@ -219,6 +221,7 @@ export const createBubbles = (): BubblesView => {
     mascot: Vector3,
     grid: Grid,
     reducedMotion: boolean,
+    topInset = 0,
   ): number => {
     let pops = 0;
     // one whisper at a time: only the nearest unresolved bubble in sight is shown, and none while
@@ -281,12 +284,18 @@ export const createBubbles = (): BubblesView => {
       const wpx = e.sprite.width * k * fit;
       tmp.copy(e.pos).project(camera);
       let cx = 0.5;
+      let cy = 0;
       if (tmp.z < 1 && wpx > 1) {
         const px = (tmp.x * 0.5 + 0.5) * vw;
         const want = clamp(px, wpx / 2 + EDGE, vw - wpx / 2 - EDGE);
         cx = clamp(0.5 - (want - px) / wpx, -0.5, 1.5);
+        // ...and never under the HUD bar: slide down (anchor moves up the bubble) below the top inset
+        const hpx = e.sprite.height * k * fit;
+        const top = (0.5 - tmp.y * 0.5) * viewportH - hpx;
+        const minTop = topInset + EDGE;
+        if (top < minTop && hpx > 1) cy = Math.min(3, (minTop - top) / hpx);
       }
-      e.sprite.sprite.center.set(cx, 0);
+      e.sprite.sprite.center.set(cx, cy);
       e.sprite.sprite.scale.set(e.sprite.width * upp * k * fit * Math.max(0.02, flipX), e.sprite.height * upp * k * fit, 1);
     }
     return pops;

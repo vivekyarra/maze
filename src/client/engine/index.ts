@@ -6,7 +6,7 @@ import { opposite } from '../../shared/maze/types';
 import type { TrapType } from '../../shared/rules';
 import { RUN_SPEED } from '../../shared/rules';
 import { createBubbles } from '../three/bubbles';
-import { createCameraRig, type FollowInput } from '../three/camera';
+import { BACK, createCameraRig, type FollowInput } from '../three/camera';
 import {
   CELL,
   clamp,
@@ -129,6 +129,11 @@ export const createEngine: CreateEngine = (container, callbacks) => {
 
   // ghost
   let ghost = false;
+  /** out of lives: the hero-shot Pebble is a ghost too */
+  let spirit = false;
+  /** CSS px at the top of the view covered by the HUD (bubbles stay below it) */
+  let topInset = 0;
+  let topInsetS = 0;
   let tint = 0;
   let truth: Map<number, TrapType> | null = null;
   let glide: Glide | null = null;
@@ -138,7 +143,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   let peek = 0;
   // breadcrumbs of where Pebble has just been: the follow camera sits back along this trail
   const trail: { x: number; z: number }[] = [];
-  const TRAIL_BACK = 3.3;
+  const TRAIL_BACK = 3.8;
   const trailYaw = (): number | undefined => {
     let px = mpos.x;
     let pz = mpos.z;
@@ -454,6 +459,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     death = null;
     escape = null;
     simTime = 0;
+    if (spirit) {
+      spirit = false;
+      mascot.setGhost(false);
+    }
     runner.reset(maze.start, maze.startDir);
     runner.setHold(pointerHold || keyHold, keyRun);
     mascot.reset();
@@ -531,7 +540,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
 
   /** Escape celebration: run into the glowing arch, turn to camera, dance, confetti. */
   const stepEscape = (dt: number): { side: number; yaw: number | null; back: number; look: number } => {
-    const res: { side: number; yaw: number | null; back: number; look: number } = { side: 0, yaw: null, back: 3.8, look: 3.6 };
+    const res: { side: number; yaw: number | null; back: number; look: number } = { side: 0, yaw: null, back: BACK, look: 3.6 };
     if (!escape || !maze || !maze3d) return res;
     if (!escape.arrived) return res;
     escape.t += dt;
@@ -566,7 +575,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const orbit = reduced ? 0 : Math.sin(clamp((t - 0.5) / (total - 0.5), 0, 1) * Math.PI * 0.5) * 0.35;
     res.yaw = exitYaw + orbit;
     // distances are measured from the exit cell centre (see frame())
-    res.back = lerp(3.8, 3.0, clamp(t / 0.8, 0, 1));
+    res.back = lerp(BACK, 3.3, clamp(t / 0.8, 0, 1));
     res.look = lerp(2.2, 0.6, clamp((t - 0.4) / 0.6, 0, 1));
     if (!escape.done && t >= total) {
       escape.done = true;
@@ -698,7 +707,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
 
     traps?.update(dt, simTime, camera, viewH);
     if (grid) {
-      const pops = bubbles.update(dt, camera, viewH, mpos, grid, reduced);
+      topInsetS += (topInset - topInsetS) * damp(8, dtReal);
+      const pops = bubbles.update(dt, camera, viewH, mpos, grid, reduced, topInsetS);
       if (pops > 0) callbacks.onSfx('bubble');
     }
     additive.update(dt);
@@ -874,7 +884,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       glide?.resolve();
       glide = null;
       traps?.setXray(null);
-      mascot.setGhost(false);
+      mascot.setGhost(spirit);
       mascot.reset();
       bubbles.setVisible(true);
       rig.clearOverview();
@@ -883,6 +893,15 @@ export const createEngine: CreateEngine = (container, callbacks) => {
         placeMascotAtRunner(true);
       }
       drawMap();
+      kick();
+    },
+    setTopInset: (px) => {
+      topInset = Math.max(0, px);
+    },
+    setSpirit: (on) => {
+      if (spirit === on) return;
+      spirit = on;
+      if (!ghost) mascot.setGhost(on);
       kick();
     },
     getMiniMap: () => {

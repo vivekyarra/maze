@@ -79,6 +79,13 @@ export type Engine = {
   /** Ghost overview: camera shows the whole maze from above (end of ghost flow). */
   ghostOverview: () => Promise<void>;
   exitGhostMode: () => void;
+  /**
+   * Out of lives: the waiting Pebble (ready-screen hero shot) turns into his translucent ghost.
+   * Optional: engines without it keep the live mascot.
+   */
+  setSpirit?: (on: boolean) => void;
+  /** CSS pixels at the top of the view hidden under the HUD bar: speech bubbles never rise into it. */
+  setTopInset?: (px: number) => void;
 
   /** Mini-map data for ghost mode HUD (top-left). Returns a canvas the UI can place. */
   getMiniMap: () => HTMLCanvasElement;

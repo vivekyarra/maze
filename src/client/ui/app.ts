@@ -119,6 +119,11 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
   hud.setLives(livesLeft(), init.livesTotal);
   ui.prepend(hud.el);
 
+  /** Speech bubbles in the 3D view stay below the HUD's top bar (and the gesture hint). */
+  const pushInset = (): void => {
+    engine?.setTopInset?.(hud.topInset());
+  };
+
   // ---------- engine ----------
   const callbacks: EngineCallbacks = {
     resolveTrap: async (trapId, action) => {
@@ -173,7 +178,10 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
     },
     onMoveModeChange: (mode, holding) => hud.setMode(mode, holding),
     onHint: (k) => {
-      if (phase === 'run') hud.showHint(k);
+      if (phase !== 'run') return;
+      hud.showHint(k);
+      pushInset();
+      setTimeout(pushInset, 320);
     },
     onFirstMove: () => hud.startTimer(),
     onSfx: (s, i) => synth.play(s, i),
@@ -207,7 +215,10 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
   } catch {
     /* ignore */
   }
-  window.addEventListener('resize', () => E.resize());
+  window.addEventListener('resize', () => {
+    E.resize();
+    pushInset();
+  });
 
   // Keep Pebble hopping until the maze has actually been drawn (never reveal an empty canvas).
   await Promise.race([E.whenReady?.() ?? Promise.resolve(), new Promise((r) => setTimeout(r, 6000))]);
@@ -237,6 +248,7 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
     phase = 'ready';
     hud.setVisible(false);
     E.setInputEnabled(false);
+    E.setSpirit?.(livesLeft() === 0);
     setOverlay(
       showReady(ui, { ...init, livesUsed, bestMs }, {
         onStart: (e) => void startRun(e),
@@ -255,6 +267,9 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
     const b = e.currentTarget instanceof HTMLButtonElement ? e.currentTarget : null;
     if (b) b.disabled = true;
     try {
+      // The server clock starts when the request lands, so the HUD clock starts when it is sent: the
+      // finish request then lands just as late, and the two latencies cancel (result time = HUD time).
+      const sentAt = performance.now();
       const res = await net.startAttempt();
       attemptId = res.attemptId;
       livesUsed = res.livesUsed;
@@ -267,9 +282,9 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
       hud.setLives(livesLeft(), init.livesTotal, livesLeft());
       hud.setMuted(synth.isMuted());
       hud.setVisible(true);
+      pushInset();
+      hud.startTimer(sentAt);
       E.startRun(res.bubbles);
-      // the server clock starts with the attempt, so the HUD clock does too (the result time then matches)
-      hud.startTimer();
       E.setInputEnabled(true);
       synth.setAmbient(true);
       synth.duck(false);

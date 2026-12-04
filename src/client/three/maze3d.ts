@@ -38,7 +38,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Dir, RunnerMaze } from '../../shared/maze/types';
 import type { Grid } from '../engine/grid';
-import { CELL, WALL_H, WALL_T, dirOf, dirX, dirZ, hashString, makeRng, yawOfDir } from './constants';
+import { CELL, PROP_K, WALL_H, WALL_T, dirOf, dirX, dirZ, hashString, makeRng, yawOfDir } from './constants';
 import { createCanvas, floorAoTexture, grassSet, isSharedTexture, ivyTexture, radialTexture, wallSets } from './textures';
 
 export type Maze3D = {
@@ -60,7 +60,7 @@ export const setFloorUv = (g: BufferGeometry, n: number): void => {
   g.setAttribute('uv', new Float32BufferAttribute(uv, 2));
 };
 
-export const PIT_R = 0.8;
+export const PIT_R = 0.8 * PROP_K;
 
 /** Floor tile (CELL x CELL, centred) with a circular cut for a pit. */
 const holedTileGeometry = (): BufferGeometry => {
@@ -431,7 +431,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   addWind(grassMat, wind, 0.5, 'grass-wind', 1);
   const half = CELL / 2 - WALL_T / 2;
   const tint = new Color();
-  const PER_CELL = 54;
+  const PER_CELL = 74;
   for (let y = 0; y < n; y++) {
     const spots: { x: number; z: number; s: number; yaw: number; c: number }[] = [];
     for (let x = 0; x < n; x++) {
@@ -538,8 +538,8 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
       const px = sg.x + nx * (WALL_T / 2 + 0.012);
       const pz = sg.z + nz * (WALL_T / 2 + 0.012);
       if (px < -CELL / 2 || pz < -CELL / 2 || px > (n - 0.5) * CELL || pz > (n - 0.5) * CELL) continue;
-      const along = (rnd() - 0.5) * 0.5;
-      const w = 0.8 + rnd() * 0.9;
+      const along = (rnd() - 0.5) * (CELL - 2.2);
+      const w = 0.95 + rnd() * 1.1;
       const creep = rnd() < 0.25;
       const h = creep ? 0.8 + rnd() * 1.2 : 1.7 + rnd() * 2.6;
       ivies.push({
@@ -596,9 +596,9 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   group.add(canopyMesh);
 
   // ---------- arches ----------
-  const HW = 0.56;
-  const HO = 0.86;
-  const LEG = 1.2;
+  const HW = 0.56 * PROP_K;
+  const HO = 0.86 * PROP_K;
+  const LEG = 1.2 * PROP_K;
   const archGeo = keepG(
     new ExtrudeGeometry(archShape(HO, HW, LEG), {
       depth: 0.3,
@@ -705,7 +705,11 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   const door = new Mesh(openGeo, doorMat);
   door.position.z = 0.02;
   entGroup.add(entArch, door);
-  placeOnWall(entGroup, maze.start.x, maze.start.y, maze.entranceDir, 0.03);
+  // the door Pebble came in by sits right behind him, face-on to the ready-screen hero shot (the
+  // nominal entrance wall can run alongside the opening corridor, where the arch would read side-on)
+  const behind = dirOf(maze.startDir + 2);
+  const entDir = grid.open(maze.start.x, maze.start.y, behind) ? maze.entranceDir : behind;
+  placeOnWall(entGroup, maze.start.x, maze.start.y, entDir, 0.03);
   group.add(entGroup);
 
   const update = (time: number, flare: number): void => {

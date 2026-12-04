@@ -43,11 +43,11 @@ export type CameraRig = {
   overviewWeight: () => number;
 };
 
-export const BACK = 3.8;
-const HEIGHT = 1.95;
-const LOOK_AHEAD = 4.2;
+export const BACK = 4.3;
+const HEIGHT = 2.1;
+const LOOK_AHEAD = 4.8;
 const LOOK_Y = 1.0;
-const FRONT_MAX = 6;
+const FRONT_MAX = 6.8;
 const HERO_BACK = 2.5;
 const HERO_H = 1.0;
 /** Over-the-shoulder lateral offset (units, to the right). */

@@ -8,7 +8,8 @@ import { markHintUsed, usedHints } from './store';
 export type Hud = {
   el: HTMLElement;
   setLives: (left: number, total: number, popIndex?: number) => void;
-  startTimer: () => void;
+  /** Start the run clock (optionally backdated to a performance.now() timestamp). */
+  startTimer: (since?: number) => void;
   stopTimer: () => number;
   resetTimer: () => void;
   setTimerPaused: (paused: boolean) => void;
@@ -19,6 +20,8 @@ export type Hud = {
   /** Haptics-like hit feedback: red vignette flash + shake. */
   hit: () => void;
   setVisible: (v: boolean) => void;
+  /** CSS px from the top of the HUD covered by the top bar (and the gesture hint while shown). */
+  topInset: () => number;
 };
 
 type HudOpts = {
@@ -109,11 +112,11 @@ export const createHud = (opts: HudOpts): Hud => {
   return {
     el,
     setLives: (left, total, popIndex = -1) => hearts.replaceChildren(heartsEl(left, total, popIndex)),
-    startTimer: () => {
+    startTimer: (since) => {
       if (running) return;
       running = true;
       paused = false;
-      t0 = performance.now();
+      t0 = since ?? performance.now();
       timer.classList.add('on');
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(tick);
@@ -187,5 +190,12 @@ export const createHud = (opts: HudOpts): Hud => {
       }
     },
     setVisible: (v) => el.classList.toggle('hidden', !v),
+    topInset: () => {
+      const y0 = el.getBoundingClientRect().top;
+      let b = top.getBoundingClientRect().bottom;
+      // the hint strip scales in from its top edge: use its settled size, not a mid-animation one
+      if (hint.classList.contains('show')) b = Math.max(b, el.getBoundingClientRect().top + hint.offsetTop + hint.offsetHeight * 0.74);
+      return Math.max(0, b - y0);
+    },
   };
 };
