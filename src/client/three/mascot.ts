@@ -1,0 +1,737 @@
+// "Pebble": an original round sunshine-yellow ball critter. The ball IS the body (no
+// separate head): a big cute face on the front, two little arms with round hands, two
+// legs with rounded shoe-like feet. Procedural rig:
+//   root(yaw) -> rig(death/dance transforms) -> hips -> torso -> head (the ball + face) / arms
+//                                            -> legs (capsules hip->foot), feet (planted)
+// Gait is distance-driven (stride matches speed, stance feet never slide) and
+// idle/walk/run blend continuously by speed. Springs give secondary motion.
+import {
+  CanvasTexture,
+  Color,
+  CylinderGeometry,
+  Group,
+  Mesh,
+  MeshBasicMaterial,
+  MeshPhysicalMaterial,
+  MeshStandardMaterial,
+  PlaneGeometry,
+  SphereGeometry,
+  SRGBColorSpace,
+  TorusGeometry,
+  Vector3,
+  type WebGLProgramParametersWithUniforms,
+} from 'three';
+import type { TrapType } from '../../shared/rules';
+import { RUN_SPEED, WALK_SPEED } from '../../shared/rules';
+import { CELL, clamp, damp, lerp, makeRng } from './constants';
+import { createCanvas, radialTexture } from './textures';
+
+export type MascotAction = 'none' | 'jump' | 'roll';
+
+export type MascotPose = {
+  /** Current ground speed in cells/s. */
+  speed: number;
+  /** Signed yaw rate (rad/s) for leaning into turns. */
+  yawRate: number;
+  action: MascotAction;
+  /** 0..1 progress of the action. */
+  actionU: number;
+  /** True while waiting at a trap for the verdict (hover / keep curled). */
+  hold: boolean;
+};
+
+export type MascotEvent = 'step' | 'land' | 'puff' | 'plop' | 'snag' | 'dance-land';
+
+export type Mascot = {
+  root: Group;
+  update: (dt: number, time: number, pose: MascotPose) => void;
+  bump: () => void;
+  nope: () => void;
+  /** Victory dance (~1.6 s, shorter when reduced). */
+  celebrate: (reduced: boolean) => void;
+  die: (kind: TrapType) => void;
+  reset: () => void;
+  setGhost: (on: boolean) => void;
+  /** Current visual hop height (for camera). */
+  height: () => number;
+  onEvent: (cb: (e: MascotEvent, intensity: number) => void) => void;
+  dispose: () => void;
+};
+
+// ---- proportions (world units) ----
+const BALL_R = 0.36; // the round body
+const BALL_SQ = 0.95; // very slight vertical squash
+const HIP_Y = 0.36; // hip joints / body pivot height
+const TORSO_Y = -0.05; // ball bottom relative to hips (legs ~31% of total height)
+const HEAD_Y = BALL_R * BALL_SQ; // ball centre above the torso origin
+const HIP_X = 0.13;
+const FOOT_Y = 0.03;
+
+type Spring = { x: number; v: number };
+const spring = (s: Spring, target: number, k: number, c: number, dt: number): number => {
+  const h = Math.min(dt, 1 / 30);
+  const a = (target - s.x) * k - s.v * c;
+  s.v += a * h;
+  s.x += s.v * h;
+  return s.x;
+};
+
+/** Sunny yellow with a soft top-light gradient; optional lighter belly on the front (u = 0.5 on the lathe). */
+const featherTexture = (belly: boolean): CanvasTexture => {
+  const W = 256;
+  const H = 128;
+  const { canvas, ctx } = createCanvas(W, H);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#ffd83a');
+  g.addColorStop(0.6, '#ffc824');
+  g.addColorStop(1, '#f5a91c');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  if (belly) {
+    const bx = W * 0.5;
+    const by = H * 0.62;
+    const r = ctx.createRadialGradient(bx, by, 0, bx, by, 62);
+    r.addColorStop(0, '#ffeb9a');
+    r.addColorStop(0.65, '#ffe17a');
+    r.addColorStop(1, 'rgba(255,233,160,0)');
+    ctx.fillStyle = r;
+    ctx.beginPath();
+    ctx.ellipse(bx, by, 62, 56, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // very soft feather mottling
+  const rnd = makeRng(belly ? 3 : 4);
+  for (let i = 0; i < 60; i++) {
+    ctx.fillStyle = rnd() < 0.5 ? 'rgba(255,240,180,0.18)' : 'rgba(230,160,40,0.10)';
+    ctx.beginPath();
+    ctx.ellipse(rnd() * W, rnd() * H, 6 + rnd() * 6, 3 + rnd() * 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const t = new CanvasTexture(canvas);
+  t.colorSpace = SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+};
+
+type Rim = { color: { value: Color }; strength: { value: number } };
+/** Fresnel rim light so Pebble reads against grey walls. */
+const addRim = (m: MeshStandardMaterial, color: string, strength: number): Rim => {
+  const rim: Rim = { color: { value: new Color(color) }, strength: { value: strength } };
+  m.onBeforeCompile = (p: WebGLProgramParametersWithUniforms) => {
+    p.uniforms['uRimColor'] = rim.color;
+    p.uniforms['uRimStrength'] = rim.strength;
+    p.fragmentShader = p.fragmentShader
+      .replace('void main() {', 'uniform vec3 uRimColor;\nuniform float uRimStrength;\nvoid main() {')
+      .replace(
+        '#include <opaque_fragment>',
+        'float rimF = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 2.4);\n' +
+          'outgoingLight += uRimColor * rimF * uRimStrength;\n#include <opaque_fragment>',
+      );
+  };
+  m.customProgramCacheKey = () => 'pebble-rim';
+  return rim;
+};
+
+export const createMascot = (): Mascot => {
+  const root = new Group();
+  const rig = new Group();
+  const hips = new Group();
+  const torso = new Group(); // squash/stretch pivot at the bottom of the ball
+  const head = new Group(); // the ball itself (centre), carries the face
+  root.add(rig);
+  rig.add(hips);
+  hips.add(torso);
+  torso.add(head);
+  torso.position.y = TORSO_Y;
+  head.position.y = HEAD_Y;
+
+  const bodyTex = featherTexture(true);
+  // soft fluffy look: physical sheen (fuzz at grazing angles) + warm fresnel rim
+  const fluff = { roughness: 0.78, metalness: 0, sheen: 0.55, sheenColor: new Color('#ffe9a0'), sheenRoughness: 0.5 };
+  const skin = new MeshPhysicalMaterial({ map: bodyTex, ...fluff });
+  const limbMat = new MeshPhysicalMaterial({ color: '#f7a928', ...fluff }); // arms + hands
+  const footMat = new MeshStandardMaterial({ color: '#f08c22', roughness: 0.6 }); // legs + feet
+  const eyeMat = new MeshPhysicalMaterial({ color: '#3a1d0e', roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.05 });
+  const shineMat = new MeshBasicMaterial({ color: '#ffffff' });
+  const cheekMat = new MeshBasicMaterial({ color: '#ff8a8a', transparent: true, opacity: 0.55, depthWrite: false });
+  const mouthMat = new MeshStandardMaterial({ color: '#8a3a1a', roughness: 0.6 });
+  const rims = [addRim(skin, '#ffeaa8', 0.3), addRim(limbMat, '#ffeaa8', 0.25), addRim(footMat, '#ffe0c0', 0.25)];
+  const allMats = [skin, limbMat, footMat, eyeMat, shineMat, cheekMat, mouthMat];
+  const WARM = new Color('#ffb000');
+  const WARM_I = 0.14;
+  for (const m of [skin, limbMat]) {
+    m.emissive.copy(WARM);
+    m.emissiveIntensity = WARM_I;
+  }
+
+  const ballGeo = new SphereGeometry(BALL_R, 48, 32);
+  ballGeo.scale(1, BALL_SQ, 1);
+  // rotate so the lighter belly (texture u = 0.5) faces forward (-Z)
+  ballGeo.rotateY(Math.PI / 2);
+  const ball = new Mesh(ballGeo, skin);
+  head.add(ball);
+
+  // face: big glossy eyes with two highlights, blush, small smile
+  const eyeGeo = new SphereGeometry(0.075, 24, 16);
+  const shineGeo = new SphereGeometry(0.024, 10, 8);
+  const cheekGeo = new SphereGeometry(0.06, 14, 10);
+  const eyes: Mesh[] = [];
+  const shines: Mesh[] = [];
+  const onHead = (az: number, el: number, r: number): Vector3 =>
+    new Vector3(Math.sin(az) * Math.cos(el) * r, Math.sin(el) * r * BALL_SQ, -Math.cos(az) * Math.cos(el) * r);
+  for (const side of [-1, 1]) {
+    const p = onHead(side * 0.3, 0.14, BALL_R * 0.96);
+    const eye = new Mesh(eyeGeo, eyeMat);
+    eye.position.copy(p);
+    eye.scale.set(0.85, 1.12, 0.5);
+    eye.lookAt(p.clone().multiplyScalar(2));
+    head.add(eye);
+    eyes.push(eye);
+    const s1 = new Mesh(shineGeo, shineMat);
+    s1.position.copy(onHead(side * 0.3 - 0.045, 0.2, BALL_R * 1.0));
+    head.add(s1);
+    const s2 = new Mesh(shineGeo, shineMat);
+    s2.scale.setScalar(0.5);
+    s2.position.copy(onHead(side * 0.3 + 0.03, 0.09, BALL_R * 1.0));
+    head.add(s2);
+    shines.push(s1, s2);
+    const cp = onHead(side * 0.56, -0.08, BALL_R * 0.97);
+    const cheek = new Mesh(cheekGeo, cheekMat);
+    cheek.position.copy(cp);
+    cheek.scale.set(1, 0.6, 0.3);
+    cheek.lookAt(cp.clone().multiplyScalar(2));
+    head.add(cheek);
+  }
+  const mouthGeo = new TorusGeometry(0.04, 0.011, 8, 20, Math.PI);
+  mouthGeo.rotateZ(Math.PI); // U-shaped smile
+  const mouth = new Mesh(mouthGeo, mouthMat);
+  const mp = onHead(0, -0.07, BALL_R * 0.99);
+  mouth.position.copy(mp);
+  mouth.lookAt(mp.clone().multiplyScalar(2));
+  head.add(mouth);
+
+  // arms: pivot at the sides of the ball, hang slightly outward so they read from behind
+  const armGeo = new CylinderGeometry(0.042, 0.036, 0.2, 12);
+  armGeo.translate(0, -0.1, 0);
+  const handGeo = new SphereGeometry(0.075, 16, 12);
+  const arms: Group[] = [];
+  for (const side of [-1, 1]) {
+    const pivot = new Group();
+    pivot.position.set(side * BALL_R * 0.9, HEAD_Y - 0.02, 0.02);
+    const limb = new Group();
+    limb.rotation.z = side * 0.42;
+    const arm = new Mesh(armGeo, limbMat);
+    const hand = new Mesh(handGeo, limbMat);
+    hand.position.y = -0.24;
+    limb.add(arm, hand);
+    pivot.add(limb);
+    torso.add(pivot);
+    arms.push(pivot);
+  }
+  // legs (capsule hip->ankle) + rounded shoe-like feet, planted in rig space
+  const legGeo = new CylinderGeometry(0.04, 0.036, 1, 12);
+  const footGeo = new SphereGeometry(0.075, 18, 12);
+  footGeo.scale(0.95, 0.58, 1.45);
+  footGeo.translate(0, 0.01, -0.035);
+  const legs: Mesh[] = [];
+  const feet: Group[] = [];
+  for (let i = 0; i < 2; i++) {
+    const leg = new Mesh(legGeo, footMat);
+    rig.add(leg);
+    legs.push(leg);
+    const foot = new Group();
+    foot.add(new Mesh(footGeo, footMat));
+    rig.add(foot);
+    feet.push(foot);
+  }
+
+  // blob shadow
+  const shadowTex = radialTexture([
+    [0, 'rgba(60,40,20,0.45)'],
+    [0.6, 'rgba(60,40,20,0.2)'],
+    [1, 'rgba(60,40,20,0)'],
+  ]);
+  const shadowMat = new MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false });
+  const shadowGeo = new PlaneGeometry(1, 1);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadow = new Mesh(shadowGeo, shadowMat);
+  shadow.position.y = 0.012;
+  shadow.renderOrder = 1;
+  root.add(shadow);
+
+  const geos = [ballGeo, eyeGeo, shineGeo, cheekGeo, mouthGeo, armGeo, handGeo, legGeo, footGeo, shadowGeo];
+
+  // ---------- animation state ----------
+  let phase = 0; // gait cycle 0..1 (two steps)
+  let moveAmt = 0;
+  let runAmt = 0;
+  let prevSpeed = 0;
+  let idleTime = 0;
+  let bumpT = -1;
+  let nopeT = -1;
+  let danceT = -1;
+  let danceReduced = false;
+  let danceLands = 0;
+  let landT = -1;
+  let death: TrapType | null = null;
+  let deathT = 0;
+  let deathStartY = 0;
+  let deathEvents = 0;
+  let prevAction: MascotAction = 'none';
+  let rollSpin = 0;
+  let blinkT = 2;
+  let ghost = false;
+  const headPitch: Spring = { x: 0, v: 0 };
+  const headRoll: Spring = { x: 0, v: 0 };
+  const jiggle: Spring = { x: 0, v: 0 };
+  const armLag: Spring = { x: 0, v: 0 };
+  const soot = new Color('#3b302c');
+  const white = new Color('#ffffff');
+  const tmpA = new Vector3();
+  const tmpB = new Vector3();
+  const tmpC = new Vector3();
+  const UP = new Vector3(0, 1, 0);
+  const XAXIS = new Vector3(1, 0, 0);
+  let listener: ((e: MascotEvent, intensity: number) => void) | null = null;
+  const emit = (e: MascotEvent, i: number): void => listener?.(e, i);
+
+  /** Feet targets in rig space: [x, y, z] per foot. */
+  const footPos: [Vector3, Vector3] = [new Vector3(-HIP_X, FOOT_Y, 0), new Vector3(HIP_X, FOOT_Y, 0)];
+
+  const placeLegs = (): void => {
+    // hip joints in rig space (approximate hips rotation by its position + roll)
+    for (let i = 0; i < 2; i++) {
+      const side = i === 0 ? -1 : 1;
+      const foot = feet[i];
+      const leg = legs[i];
+      const fp = footPos[i];
+      if (!foot || !leg || !fp) continue;
+      foot.position.copy(fp);
+      tmpA.set(side * HIP_X, 0.0, 0.02).applyEuler(hips.rotation).add(hips.position);
+      tmpB.copy(fp).setY(fp.y + 0.025);
+      const len = tmpA.distanceTo(tmpB);
+      leg.position.copy(tmpA).add(tmpB).multiplyScalar(0.5);
+      leg.quaternion.setFromUnitVectors(UP, tmpC.copy(tmpA).sub(tmpB).normalize());
+      leg.scale.set(1, Math.max(0.01, len), 1);
+      leg.visible = len > 0.04;
+    }
+  };
+
+  const resetPose = (): void => {
+    rig.position.set(0, 0, 0);
+    rig.rotation.set(0, 0, 0);
+    rig.scale.set(1, 1, 1);
+    hips.position.set(0, HIP_Y, 0);
+    hips.rotation.set(0, 0, 0);
+    torso.position.set(0, TORSO_Y, 0);
+    torso.rotation.set(0, 0, 0);
+    torso.scale.set(1, 1, 1);
+    head.position.set(0, HEAD_Y, 0);
+    head.rotation.set(0, 0, 0);
+    head.scale.set(1, 1, 1);
+    for (const a of arms) a.rotation.set(0, 0, 0);
+    mouth.scale.set(1, 1, 1);
+    footPos[0].set(-HIP_X, FOOT_Y, 0);
+    footPos[1].set(HIP_X, FOOT_Y, 0);
+    for (const f of feet) f.scale.set(1, 1, 1);
+  };
+
+  const gait = (dt: number, time: number, pose: MascotPose): void => {
+    const v = pose.speed; // cells/s
+    const vu = v * CELL; // units/s
+    moveAmt = lerp(moveAmt, clamp(v / 0.9, 0, 1), damp(14, dt));
+    runAmt = lerp(runAmt, clamp((v - WALK_SPEED) / (RUN_SPEED - WALK_SPEED), 0, 1), damp(8, dt));
+    const stride = lerp(1.0, 1.7, runAmt); // units per full cycle (2 steps)
+    const beta = lerp(0.52, 0.34, runAmt); // stance fraction
+    const prevPhase = phase;
+    phase = (phase + (vu * dt) / stride) % 1;
+    // footfalls at phase 0 and 0.5
+    const crossed = (a: number, b: number, mark: number): boolean => (a <= b ? a < mark && b >= mark : a < mark || b >= mark);
+    if (v > 0.25 && pose.action === 'none' && (crossed(prevPhase, phase, 0.5) || crossed(prevPhase, phase, 0.999))) {
+      emit('step', clamp(v / RUN_SPEED, 0.3, 1));
+    }
+    const L = beta * stride;
+    const lift = lerp(0.08, 0.14, runAmt);
+    for (let i = 0; i < 2; i++) {
+      const side = i === 0 ? -1 : 1;
+      const p = (phase + i * 0.5) % 1;
+      let f: number;
+      let y: number;
+      if (p < beta) {
+        f = L / 2 - (p / beta) * L;
+        y = 0;
+      } else {
+        const s = (p - beta) / (1 - beta);
+        const e = s * s * (3 - 2 * s);
+        f = -L / 2 + e * L;
+        y = Math.sin(s * Math.PI) * lift;
+      }
+      const fp = footPos[i];
+      if (fp) fp.set(side * HIP_X * lerp(1, 0.85, runAmt), FOOT_Y + y * moveAmt, -f * moveAmt);
+    }
+    // body: bob synced to footfalls (low at contact, high mid-stance / flight)
+    const bobA = lerp(0.028, 0.06, runAmt) * moveAmt;
+    const bob = (0.5 - 0.5 * Math.cos(phase * Math.PI * 4)) * bobA;
+    const accel = dt > 0 ? (v - prevSpeed) / dt : 0;
+    prevSpeed = v;
+    hips.position.y = HIP_Y + bob - 0.02 * runAmt * moveAmt;
+    hips.rotation.z = Math.sin(phase * Math.PI * 2) * 0.09 * moveAmt * (1 - 0.5 * runAmt) + clamp(pose.yawRate * 0.045, -0.22, 0.22);
+    hips.rotation.y = Math.sin(phase * Math.PI * 2) * 0.1 * moveAmt;
+    hips.rotation.x = -(0.05 * moveAmt + 0.2 * runAmt * moveAmt) - clamp(accel * 0.012, -0.12, 0.12);
+    torso.rotation.y = -hips.rotation.y * 0.6;
+    // arms swing opposite to legs with lag
+    const swing = Math.sin(phase * Math.PI * 2) * lerp(0.8, 1.05, runAmt) * moveAmt;
+    const lagged = spring(armLag, swing, 260, 18, dt);
+    const al = arms[0];
+    const ar = arms[1];
+    if (al && ar) {
+      al.rotation.x = -lagged + 0.35 * runAmt * moveAmt;
+      ar.rotation.x = lagged + 0.35 * runAmt * moveAmt;
+      // wings also lift outward on each step so the swing reads from behind
+      const stepLift = moveAmt * (1 - runAmt) * (0.12 + 0.12 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 4)));
+      const flap = runAmt * moveAmt * (0.35 + 0.25 * Math.sin(time * 22)) + stepLift;
+      al.rotation.z = -flap;
+      ar.rotation.z = flap;
+    }
+    // idle: breathing + occasional glance around
+    const idle = 1 - moveAmt;
+    idleTime = moveAmt < 0.05 ? idleTime + dt : 0;
+    const breath = Math.sin(time * 2.4) * 0.022 * idle;
+    torso.scale.set(1 - breath * 0.5, 1 + breath, 1 - breath * 0.5);
+    const glance = idleTime > 2.5 ? Math.sin((idleTime - 2.5) * 0.9) * 0.45 * Math.min(1, (idleTime - 2.5) * 0.7) : 0;
+    head.rotation.y = glance;
+    // secondary: head lags behind accelerations, body jiggles on footfalls
+    const hp = spring(headPitch, clamp(accel * 0.02, -0.25, 0.25) + 0.08 * runAmt * moveAmt, 170, 13, dt);
+    head.rotation.x = hp;
+    head.rotation.z = spring(headRoll, -hips.rotation.z * 0.8, 150, 12, dt);
+    const j = spring(jiggle, -bob * 1.6, 320, 10, dt);
+    torso.scale.y *= 1 + j;
+    torso.scale.x *= 1 - j * 0.5;
+    torso.scale.z *= 1 - j * 0.5;
+  };
+
+  const update = (dt: number, time: number, pose: MascotPose): void => {
+    resetPose();
+    root.visible = true;
+    blinkT -= dt;
+    let eyeOpen = 1;
+    if (blinkT < 0) {
+      eyeOpen = blinkT > -0.12 ? 0.12 : 1;
+      if (blinkT < -0.12) blinkT = 2 + Math.random() * 3;
+    }
+    if (death) {
+      deathT += dt;
+      animateDeath(time);
+      placeLegs();
+      return;
+    }
+    for (const e of eyes) e.scale.y = 1.12 * eyeOpen;
+    for (const s of shines) s.visible = eyeOpen > 0.5;
+    gait(dt, time, pose);
+
+    let hopY = 0;
+    if (pose.action === 'jump') {
+      const u = pose.actionU;
+      if (u < 0.1) {
+        // anticipation crouch
+        const k = Math.sin((u / 0.1) * Math.PI * 0.5);
+        hips.position.y -= 0.08 * k;
+        torso.scale.set(1 + 0.1 * k, 1 - 0.14 * k, 1 + 0.1 * k);
+        for (const a of arms) a.rotation.x = 0.8 * k;
+        head.rotation.x = 0.15 * k;
+      } else {
+        const a = clamp((u - 0.1) / 0.84, 0, 1);
+        hopY = 4 * 0.9 * a * (1 - a);
+        const st = a < 0.45 ? lerp(1.14, 1.0, a / 0.45) : lerp(1.0, 1.05, (a - 0.45) / 0.55);
+        torso.scale.set(1 / Math.sqrt(st), st, 1 / Math.sqrt(st));
+        if (pose.hold) {
+          hips.rotation.z += Math.sin(time * 9) * 0.06;
+          hopY += Math.sin(time * 5) * 0.03;
+        }
+        for (const [i, arm] of arms.entries()) {
+          arm.rotation.z = (i === 0 ? -1 : 1) * (lerp(1.3, 0.8, a) + Math.sin(time * 28) * 0.45);
+          arm.rotation.x = -0.2;
+        }
+        // tuck legs, then reach for the ground
+        const tuck = Math.sin(a * Math.PI);
+        footPos[0].set(-HIP_X, FOOT_Y + 0.12 * tuck, -0.08 * tuck);
+        footPos[1].set(HIP_X, FOOT_Y + 0.08 * tuck, 0.06 * tuck);
+        head.rotation.x = lerp(-0.2, 0.15, a);
+      }
+      hips.rotation.x = -0.12;
+      hips.rotation.z = 0;
+    } else if (pose.action === 'roll') {
+      const u = pose.actionU;
+      const curl = u < 0.15 ? u / 0.15 : u > 0.86 ? (1 - u) / 0.14 : 1;
+      rollSpin = pose.hold ? rollSpin + dt * 9 : u * Math.PI * 4;
+      const ballR = BALL_R + 0.02;
+      hips.position.y = lerp(HIP_Y, ballR, curl);
+      hips.rotation.set(-rollSpin * curl, 0, 0);
+      // centre the ball on the hips so it rolls about its own centre
+      torso.position.y = lerp(TORSO_Y, -HEAD_Y, curl);
+      torso.scale.set(1 + 0.04 * curl, 1 - 0.06 * curl, 1 + 0.04 * curl);
+      for (const [i, a] of arms.entries()) {
+        a.rotation.x = 1.4 * curl;
+        a.rotation.z = (i === 0 ? 1 : -1) * 0.5 * curl;
+      }
+      // feet tuck against the ball and spin with it
+      for (let i = 0; i < 2; i++) {
+        const side = i === 0 ? -1 : 1;
+        tmpA.set(side * 0.1, -0.2, -0.12).applyAxisAngle(XAXIS, -rollSpin * curl);
+        const tucked = tmpA.add(hips.position);
+        const fp = footPos[i];
+        if (fp) fp.lerp(tucked, curl);
+      }
+    }
+    if (prevAction !== 'none' && pose.action === 'none') {
+      landT = 0;
+      emit('land', 1);
+    }
+    prevAction = pose.action;
+    if (landT >= 0) {
+      landT += dt;
+      const k = Math.sin(clamp(landT / 0.22, 0, 1) * Math.PI);
+      hips.position.y -= 0.06 * k;
+      torso.scale.set(torso.scale.x * (1 + 0.1 * k), torso.scale.y * (1 - 0.15 * k), torso.scale.z * (1 + 0.1 * k));
+      head.rotation.x += 0.15 * k;
+      if (landT > 0.22) landT = -1;
+    }
+    rig.position.y += hopY;
+
+    if (bumpT >= 0) {
+      bumpT += dt;
+      const t = bumpT;
+      if (t < 0.12) {
+        const k = Math.sin((t / 0.12) * Math.PI);
+        torso.scale.set(1 + 0.14 * k, 1 + 0.04 * k, 1 - 0.22 * k);
+        rig.rotation.x = 0.2 * k;
+        head.rotation.x = 0.3 * k;
+      } else {
+        const k = Math.max(0, 1 - (t - 0.12) / 0.5);
+        head.rotation.y = Math.sin((t - 0.12) * 28) * 0.45 * k;
+        rig.rotation.x = 0.06 * k;
+        for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * 0.5 * k;
+      }
+      if (t > 0.65) bumpT = -1;
+    }
+    if (nopeT >= 0) {
+      nopeT += dt;
+      const k = Math.max(0, 1 - nopeT / 0.45);
+      head.rotation.y = Math.sin(nopeT * 26) * 0.42 * k;
+      torso.rotation.y = Math.sin(nopeT * 26) * 0.1 * k;
+      for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * 0.7 * k;
+      if (nopeT > 0.45) nopeT = -1;
+    }
+    if (danceT >= 0) {
+      danceT += dt;
+      animateDance(time);
+    }
+    placeLegs();
+    const sh = rig.position.y;
+    shadow.scale.setScalar(0.9 * (1 - clamp(sh / 1.4, 0, 0.55)));
+    shadowMat.opacity = 1 - clamp(sh / 1.6, 0, 0.6);
+  };
+
+  /** Victory dance: hop, spin, arms up, squash-stretch landings. */
+  const animateDance = (time: number): void => {
+    const t = danceT;
+    const hops = danceReduced ? [0, 0.5] : [0, 0.42, 0.84, 1.2];
+    const hopLen = 0.36;
+    let y = 0;
+    let st = 1;
+    for (const [i, h0] of hops.entries()) {
+      const a = (t - h0) / hopLen;
+      if (a >= 0 && a <= 1) {
+        const big = i === hops.length - 1 ? 1.35 : 1;
+        y = 4 * 0.42 * big * a * (1 - a);
+        st = a < 0.15 ? 1 - 0.2 * Math.sin((a / 0.15) * Math.PI) : 1 + 0.12 * Math.sin(a * Math.PI);
+        if (i >= danceLands && a > 0.97) {
+          danceLands = i + 1;
+          emit('dance-land', 1);
+        }
+      } else if (a > 1 && a < 1.25) {
+        st = 1 - 0.18 * Math.sin(((a - 1) / 0.25) * Math.PI);
+      }
+    }
+    rig.position.y = y;
+    torso.scale.set(torso.scale.x / Math.sqrt(st), torso.scale.y * st, torso.scale.z / Math.sqrt(st));
+    // spin on the second hop
+    if (!danceReduced) {
+      const s = clamp((t - 0.42) / 0.36, 0, 1);
+      rig.rotation.y = s * s * (3 - 2 * s) * Math.PI * 2;
+    }
+    const wave = Math.sin(time * 16);
+    for (const [i, a] of arms.entries()) {
+      const side = i === 0 ? -1 : 1;
+      a.rotation.z = side * (2.5 + wave * 0.35 * side);
+      a.rotation.x = -0.2;
+    }
+    head.rotation.z = Math.sin(time * 8) * 0.18;
+    head.rotation.x = -0.25;
+    hips.rotation.z = Math.sin(time * 8) * 0.12;
+    // feet kick
+    const kick = Math.max(0, Math.sin(time * 16));
+    footPos[0].y += kick * 0.05 * (y > 0.05 ? 1 : 0);
+    footPos[1].y += (1 - kick) * 0.05 * (y > 0.05 ? 1 : 0);
+    for (const e of eyes) e.scale.y = 0.5; // happy squint
+    mouth.scale.set(1.35, 1.8, 1); // big open smile
+    if (t > (danceReduced ? 1.0 : 1.7)) {
+      // settle into a happy bounce
+      rig.position.y = Math.abs(Math.sin(time * 6)) * 0.05;
+    }
+  };
+
+  const animateDeath = (time: number): void => {
+    const t = deathT;
+    if (death === 'fire') {
+      const up = t < 0.3 ? Math.sin((t / 0.3) * Math.PI) * 0.45 : 0;
+      rig.position.y = up + Math.max(0, deathStartY * (1 - t / 0.2));
+      const k = clamp(t / 0.25, 0, 1);
+      skin.color.copy(white).lerp(soot, k);
+      limbMat.color.set('#f7a928').lerp(soot, k);
+      footMat.color.set('#f08c22').lerp(soot, k);
+      for (const mm of [skin, limbMat]) mm.emissiveIntensity = ghost ? 0.45 : WARM_I * (1 - k);
+      if (t < 0.3) {
+        const st = 1 + Math.sin((t / 0.3) * Math.PI) * 0.25;
+        torso.scale.set(1 / Math.sqrt(st), st, 1 / Math.sqrt(st));
+        head.position.y = HEAD_Y + 0.08 * Math.sin((t / 0.3) * Math.PI);
+        for (const e of eyes) e.scale.set(1.0, 1.35, 0.5);
+      } else {
+        const s2 = 1 - Math.min(0.12, (t - 0.3) * 0.4);
+        torso.scale.set(1 + (1 - s2) * 0.6, s2, 1 + (1 - s2) * 0.6);
+        hips.position.y = HIP_Y - 0.06;
+        rig.rotation.z = Math.sin(time * 3) * 0.05;
+        head.rotation.z = Math.sin(time * 2.2) * 0.12;
+        for (const e of eyes) e.scale.set(0.85, Math.sin(time * 5) > 0.8 ? 0.15 : 1.12, 0.5);
+      }
+      for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * (t < 0.3 ? 2.4 : 0.25);
+      if (deathEvents === 0 && t > 0.08) {
+        deathEvents = 1;
+        emit('puff', 1);
+      }
+    } else if (death === 'hole') {
+      const hang = 0.32;
+      if (t < hang) {
+        rig.position.y = deathStartY;
+        head.rotation.x = 0.5 * clamp(t / 0.12, 0, 1);
+        for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * (1.6 + Math.sin(time * 30 + i) * 0.5);
+        for (const e of eyes) e.scale.set(1.0, 1.35, 0.5);
+        footPos[0].y += Math.max(0, Math.sin(time * 30)) * 0.06;
+        footPos[1].y += Math.max(0, -Math.sin(time * 30)) * 0.06;
+      } else {
+        const ft = t - hang;
+        rig.position.y = deathStartY - 9 * ft * ft;
+        const st = 1 + Math.min(0.25, ft);
+        torso.scale.set(1 / Math.sqrt(st), st, 1 / Math.sqrt(st));
+        for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * 2.8;
+        if (deathEvents === 0 && rig.position.y < -0.9) {
+          deathEvents = 1;
+          emit('plop', 1);
+        }
+        if (rig.position.y < -1.8) root.visible = false;
+      }
+      shadow.visible = false;
+    } else if (death === 'thorns') {
+      const snag = 0.12;
+      if (t < snag) {
+        rig.position.z = -0.15 * (t / snag);
+        rig.position.y = deathStartY * (1 - t / snag);
+        torso.scale.set(1.12, 0.95, 0.8);
+      } else {
+        const a = clamp((t - snag) / 0.7, 0, 1);
+        const e = 1 - Math.pow(1 - a, 2);
+        rig.position.z = -0.15 + e * 0.8;
+        rig.rotation.x = e * (Math.PI * 2 + Math.PI / 2);
+        rig.position.y = Math.sin(a * Math.PI) * 0.5 + e * 0.32;
+        for (const [i, arm] of arms.entries()) arm.rotation.z = (i === 0 ? -1 : 1) * 1.4;
+        if (a >= 1) {
+          const wig = Math.sin(time * 10);
+          footPos[0].y += wig * 0.04;
+          footPos[1].y -= wig * 0.04;
+          for (const e2 of eyes) e2.scale.set(0.85, 0.2, 0.5);
+        }
+        if (deathEvents === 0) {
+          deathEvents = 1;
+          emit('snag', 1);
+        }
+      }
+    }
+  };
+
+  const reset = (): void => {
+    death = null;
+    deathT = 0;
+    deathEvents = 0;
+    bumpT = -1;
+    nopeT = -1;
+    danceT = -1;
+    danceLands = 0;
+    landT = -1;
+    prevAction = 'none';
+    skin.color.set('#ffffff');
+    limbMat.color.set('#f7a928');
+    footMat.color.set('#f08c22');
+    for (const mm of [skin, limbMat]) mm.emissiveIntensity = ghost ? 0.45 : WARM_I;
+    for (const e of eyes) e.scale.set(0.85, 1.12, 0.5);
+    shadow.visible = !ghost;
+    root.visible = true;
+    root.scale.set(1, 1, 1);
+    resetPose();
+    placeLegs();
+  };
+
+  const setGhost = (on: boolean): void => {
+    ghost = on;
+    for (const m of [skin, limbMat, footMat, eyeMat, mouthMat]) {
+      m.transparent = on;
+      m.opacity = on ? 0.5 : 1;
+      const warm = m === skin || m === limbMat;
+      m.emissive.set(on ? '#7fa8ff' : warm ? '#ffb000' : '#000000');
+      m.emissiveIntensity = on ? 0.45 : warm ? WARM_I : 0;
+      m.depthWrite = !on;
+      m.needsUpdate = true;
+    }
+    for (const r of rims) r.color.value.set(on ? '#cfe0ff' : '#ffeaa8');
+    shineMat.transparent = on;
+    shineMat.opacity = on ? 0.5 : 1;
+    cheekMat.opacity = on ? 0.2 : 0.5;
+    shadow.visible = !on;
+  };
+
+  reset();
+
+  return {
+    root,
+    update,
+    bump: () => {
+      bumpT = 0;
+    },
+    nope: () => {
+      if (nopeT < 0) nopeT = 0;
+    },
+    celebrate: (reduced) => {
+      danceT = 0;
+      danceLands = 0;
+      danceReduced = reduced;
+    },
+    die: (kind) => {
+      deathStartY = rig.position.y;
+      death = kind;
+      deathT = 0;
+      deathEvents = 0;
+    },
+    reset,
+    setGhost,
+    height: () => rig.position.y,
+    onEvent: (cb) => {
+      listener = cb;
+    },
+    dispose: () => {
+      for (const g of geos) g.dispose();
+      for (const m of allMats) m.dispose();
+      shadowMat.dispose();
+      shadowTex.dispose();
+      bodyTex.dispose();
+    },
+  };
+};
