@@ -359,7 +359,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   let pixelRatio = 1;
   /** Wide views get a longer lens: vertical field of view in degrees for an aspect ratio. */
   const fovFor = (aspect: number): number =>
-    aspect <= 1 ? lerp(80, 73, clamp((aspect - 0.5) / 0.5, 0, 1)) : lerp(73, 56, clamp((aspect - 1) / 0.9, 0, 1));
+    aspect <= 1 ? lerp(80, 73, clamp((aspect - 0.5) / 0.5, 0, 1)) : lerp(73, 67, clamp((aspect - 1) / 0.9, 0, 1));
   const resize = (): void => {
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
@@ -368,9 +368,11 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     kit.setSize(w, h, pixelRatio);
     camera.aspect = w / h;
     // tall phone screens get a wider lens so the corridor does not feel like a slot
-    camera.fov = fovFor(w / h);
+    const fov = fovFor(w / h);
+    camera.fov = fov;
+    rig.setLens(fov);
     camera.updateProjectionMatrix();
-    const s = (h * pixelRatio) / (2 * Math.tan((camera.fov * Math.PI) / 360));
+    const s = (h * pixelRatio) / (2 * Math.tan((fov * Math.PI) / 360));
     additive.setScale(s);
     soft.setScale(s);
   };
@@ -941,7 +943,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     },
     showVerdict: (v) => bubbles.verdict(v),
     setMoveMode: (m: MoveMode) => {
-      runner?.setMode(m);
+      if (!runner) return;
+      runner.setMode(m);
+      // tell the HUD: its buttons toggle on the mode it was last told about (tap Run again = stop)
+      callbacks.onMoveModeChange(m, runner.isHolding());
     },
     getMoveMode: () => runner?.getMode() ?? 'stop',
     setPaused: (p) => {

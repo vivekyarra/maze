@@ -217,7 +217,7 @@ body {
 }
 .ready {
   justify-content: space-between;
-  padding: max(10px, var(--safe-t)) max(10px, var(--safe-r)) max(22px, var(--safe-b)) max(10px, var(--safe-l));
+  padding: max(10px, var(--safe-t)) max(10px, var(--safe-r)) max(22px, calc(var(--safe-b) + 8px)) max(10px, var(--safe-l));
 }
 .ready .rb,
 .ready .cta {
@@ -388,7 +388,7 @@ body {
 }
 .move-controls {
   position: absolute;
-  right: max(14px, var(--safe-r));
+  right: max(14px, calc(var(--safe-r) + 8px));
   bottom: max(22px, calc(var(--safe-b) + 10px));
   display: flex;
   flex-direction: column;
@@ -1915,10 +1915,10 @@ body.ghosting .stage::after {
     padding: max(16px, var(--safe-t)) max(20px, var(--safe-r)) 0 max(20px, var(--safe-l));
   }
   .ready {
-    padding: max(16px, var(--safe-t)) max(20px, var(--safe-r)) max(34px, var(--safe-b)) max(20px, var(--safe-l));
+    padding: max(16px, var(--safe-t)) max(20px, var(--safe-r)) max(34px, calc(var(--safe-b) + 8px)) max(20px, var(--safe-l));
   }
   .move-controls {
-    right: max(28px, var(--safe-r));
+    right: max(28px, calc(var(--safe-r) + 8px));
     bottom: max(32px, calc(var(--safe-b) + 16px));
     gap: 16px;
   }
@@ -1946,7 +1946,7 @@ body.ghosting .stage::after {
     bottom: max(14px, calc(var(--safe-b) + 8px));
   }
   .ready {
-    padding-bottom: max(12px, var(--safe-b));
+    padding-bottom: max(12px, calc(var(--safe-b) + 6px));
   }
   .ready-bottom {
     flex-direction: row;
