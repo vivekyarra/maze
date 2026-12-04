@@ -268,6 +268,8 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
       hud.setMuted(synth.isMuted());
       hud.setVisible(true);
       E.startRun(res.bubbles);
+      // the server clock starts with the attempt, so the HUD clock does too (the result time then matches)
+      hud.startTimer();
       E.setInputEnabled(true);
       synth.setAmbient(true);
       synth.duck(false);
