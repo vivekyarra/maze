@@ -94,6 +94,8 @@ export type SceneKit = {
   /** 2 = bloom + FXAA + grade, 1 = FXAA + grade, 0 = direct render. */
   setQuality: (q: number) => void;
   quality: () => number;
+  /** Sun shadow map edge in texels (re-allocated on change). */
+  setShadowMapSize: (size: number) => void;
   render: () => void;
   dispose: () => void;
 };
@@ -336,16 +338,30 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
     if (scene.background instanceof Color) scene.background.copy(fog.color);
   };
 
+  let shadowSize = 1024;
+  const setShadowMapSize = (px: number): void => {
+    const next = Math.max(256, Math.min(2048, Math.round(px)));
+    if (next === shadowSize) return;
+    shadowSize = next;
+    sun.shadow.mapSize.set(next, next);
+    // three re-creates the depth target at the new size on the next shadow pass
+    sun.shadow.map?.dispose();
+    sun.shadow.map = null;
+  };
+
   const followShadow = (x: number, z: number): void => {
     // snap to shadow texels to avoid shimmering while moving
-    const texel = 24 / 1024;
+    const texel = 28 / shadowSize;
     const sx = Math.round(x / texel) * texel;
     const sz = Math.round(z / texel) * texel;
     sun.target.position.set(sx, 0, sz);
     sun.position.set(sx + SUN_DIR.x * 25, SUN_DIR.y * 25, sz + SUN_DIR.z * 25);
   };
 
+  // count every pass of a frame (shadow map, scene, post) in renderer.info
+  renderer.info.autoReset = false;
   const render = (): void => {
+    renderer.info.reset();
     if (quality === 0) {
       renderer.render(scene, camera);
       return;
@@ -375,6 +391,7 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
       applyQuality();
     },
     quality: () => quality,
+    setShadowMapSize,
     render,
     dispose: () => {
       skyGeo.dispose();

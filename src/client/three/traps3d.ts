@@ -35,7 +35,7 @@ import type { RunnerTrap } from '../../shared/maze/types';
 import type { TrapType } from '../../shared/rules';
 import type { Grid } from '../engine/grid';
 import { CELL, PROP_K, WALL_T, clamp, damp, easeOutBack, makeRng, smoothstep } from './constants';
-import type { Particles } from './particles';
+import type { Particles, ParticleSpec } from './particles';
 import { createTrapSticker, unitsPerPixel, type CanvasSprite } from './sprites';
 import { PIT_R } from './maze3d';
 import { grassSet, pitLipTexture, pitWallTexture, radialTexture } from './textures';
@@ -51,6 +51,8 @@ export type TrapsView = {
   setXray: (truth: Map<number, TrapType> | null) => void;
   resetAll: () => void;
   position: (trapId: number) => Vector3 | null;
+  /** Adaptive quality: multiplier on the ember rate (0..1). */
+  setDetail: (particles: number) => void;
   dispose: () => void;
 };
 
@@ -781,12 +783,23 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
 
   const camPos = new Vector3();
   const tmp = new Vector3();
+  const list = [...entries.values()];
+  let emberK = 1;
+  const ember: ParticleSpec = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, size: 0, color: '#ffb347', drag: 0.6 };
+  const fadeBuilt = (e: TrapEntry, b: Built | null, clear: number): void => {
+    if (!b || b.fade.length === 0) return;
+    setFade(b, clear);
+    b.obj.visible = clear > 0.02 && (b !== e.looks || b.obj.scale.x > 0.01);
+  };
   const update = (dt: number, time: number, camera: PerspectiveCamera, viewportH: number): void => {
     camera.getWorldPosition(camPos);
     A.fireTime.value = time;
-    for (const e of entries.values()) {
-      const near = camPos.distanceTo(e.root.position) < 14;
-      e.root.visible = camPos.distanceTo(e.root.position) < 40;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (!e) continue;
+      const camD = camPos.distanceTo(e.root.position);
+      const near = camD < 14;
+      e.root.visible = camD < 40;
       if (!near) continue;
       // a bramble right in front of the lens (Pebble has just gone through, the camera trails
       // behind him) melts away so it never fills the screen
@@ -796,32 +809,27 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       const along = Math.abs(turned ? dx : dz);
       const across = Math.abs(turned ? dz : dx);
       const clear = across < CELL / 2 ? smoothstep(0.55, 2.1, along) : 1;
-      for (const b of [e.looks, e.reveal]) {
-        if (!b || b.fade.length === 0) continue;
-        setFade(b, clear);
-        b.obj.visible = clear > 0.02 && (b !== e.looks || b.obj.scale.x > 0.01);
-      }
+      fadeBuilt(e, e.looks, clear);
+      fadeBuilt(e, e.reveal, clear);
       animateFlames(e.looks.flames, time);
       if (e.reveal) animateFlames(e.reveal.flames, time);
       if (e.xray) animateFlames(e.xray.flames, time);
       const looksFire = e.looks.obj.visible && e.trap.looks === 'fire' && e.looks.obj.scale.x > 0.5;
       const fireShown = looksFire || (e.reveal !== null && e.revealIsFire);
       if (fireShown) {
-        e.emberAcc += dt * 7;
+        e.emberAcc += dt * 7 * emberK;
         while (e.emberAcc > 1) {
           e.emberAcc -= 1;
-          additive.emit({
-            x: e.root.position.x + (Math.random() - 0.5) * 1.0,
-            y: 0.3 + Math.random() * 0.3,
-            z: e.root.position.z + (Math.random() - 0.5) * 1.0,
-            vx: (Math.random() - 0.5) * 0.3,
-            vy: 0.9 + Math.random() * 0.8,
-            vz: (Math.random() - 0.5) * 0.3,
-            life: 0.7 + Math.random() * 0.6,
-            size: 0.05 + Math.random() * 0.04,
-            color: Math.random() < 0.5 ? '#ffb347' : '#ff7a2a',
-            drag: 0.6,
-          });
+          ember.x = e.root.position.x + (Math.random() - 0.5) * 1.0;
+          ember.y = 0.3 + Math.random() * 0.3;
+          ember.z = e.root.position.z + (Math.random() - 0.5) * 1.0;
+          ember.vx = (Math.random() - 0.5) * 0.3;
+          ember.vy = 0.9 + Math.random() * 0.8;
+          ember.vz = (Math.random() - 0.5) * 0.3;
+          ember.life = 0.7 + Math.random() * 0.6;
+          ember.size = 0.05 + Math.random() * 0.04;
+          ember.color = Math.random() < 0.5 ? '#ffb347' : '#ff7a2a';
+          additive.emit(ember);
         }
       }
       // reveal morph
@@ -945,6 +953,9 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       windowTarget = null;
     },
     position: (id) => entries.get(id)?.root.position.clone() ?? null,
+    setDetail: (k) => {
+      emberK = clamp(k, 0.2, 1);
+    },
     dispose: () => {
       for (const e of entries.values()) {
         e.label?.dispose();

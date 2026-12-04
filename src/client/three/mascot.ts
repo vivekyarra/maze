@@ -61,6 +61,8 @@ export type Mascot = {
   /** Current visual hop height (for camera). */
   height: () => number;
   onEvent: (cb: (e: MascotEvent, intensity: number) => void) => void;
+  /** Test probe: world position of each foot and whether it is in its stance (planted) phase. */
+  feetWorld: () => { x: number; y: number; z: number; planted: boolean }[];
   dispose: () => void;
 };
 
@@ -81,6 +83,9 @@ const C_FOOT = '#f58a1f';
 const C_INK = '#4a2a10';
 const BODY_E = 0.34; // emissive lift: keeps him sunny in wall shadow (no green bounce mud)
 const LIMB_E = 0.32;
+
+const HOPS: readonly number[] = [0, 0.42, 0.84, 1.2];
+const HOPS_REDUCED: readonly number[] = [0, 0.5];
 
 type Spring = { x: number; v: number };
 const spring = (s: Spring, target: number, k: number, c: number, dt: number): number => {
@@ -325,6 +330,7 @@ export const createMascot = (): Mascot => {
   const footPos: [Vector3, Vector3] = [new Vector3(-HIP_X, FOOT_Y, 0), new Vector3(HIP_X, FOOT_Y, 0)];
   /** Foot pitch (toe up > 0) per foot: toe-off / heel-strike roll. */
   const footPitch: [number, number] = [0, 0];
+  const footDown: [boolean, boolean] = [true, true];
 
   const placeLegs = (): void => {
     // hip joints in rig space (approximate hips rotation by its position + roll)
@@ -389,6 +395,7 @@ export const createMascot = (): Mascot => {
       const p = (phase + i * 0.5) % 1;
       let f: number;
       let y: number;
+      footDown[i] = p < beta && moveAmt > 0.5;
       if (p < beta) {
         f = L / 2 - (p / beta) * L;
         y = 0;
@@ -482,7 +489,9 @@ export const createMascot = (): Mascot => {
           hips.rotation.z += Math.sin(time * 9) * 0.06;
           hopY += Math.sin(time * 5) * 0.03;
         }
-        for (const [i, arm] of arms.entries()) {
+        for (let i = 0; i < arms.length; i++) {
+          const arm = arms[i];
+          if (!arm) continue;
           arm.rotation.z = (i === 0 ? -1 : 1) * (lerp(1.3, 0.8, a) + Math.sin(time * 28) * 0.45);
           arm.rotation.x = -0.2;
         }
@@ -504,7 +513,9 @@ export const createMascot = (): Mascot => {
       // centre the ball on the hips so it rolls about its own centre
       torso.position.y = lerp(TORSO_Y, -HEAD_Y, curl);
       torso.scale.set(1 + 0.04 * curl, 1 - 0.06 * curl, 1 + 0.04 * curl);
-      for (const [i, a] of arms.entries()) {
+      for (let i = 0; i < arms.length; i++) {
+          const a = arms[i];
+          if (!a) continue;
         a.rotation.x = 1.4 * curl;
         a.rotation.z = (i === 0 ? 1 : -1) * 0.5 * curl;
       }
@@ -544,7 +555,10 @@ export const createMascot = (): Mascot => {
         const k = Math.max(0, 1 - (t - 0.12) / 0.5);
         head.rotation.y = Math.sin((t - 0.12) * 28) * 0.45 * k;
         rig.rotation.x = 0.06 * k;
-        for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * 0.5 * k;
+        for (let i = 0; i < arms.length; i++) {
+        const a = arms[i];
+        if (a) a.rotation.z = (i === 0 ? -1 : 1) * 0.5 * k;
+      }
       }
       if (t > 0.65) bumpT = -1;
     }
@@ -553,7 +567,10 @@ export const createMascot = (): Mascot => {
       const k = Math.max(0, 1 - nopeT / 0.45);
       head.rotation.y = Math.sin(nopeT * 26) * 0.42 * k;
       torso.rotation.y = Math.sin(nopeT * 26) * 0.1 * k;
-      for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * 0.7 * k;
+      for (let i = 0; i < arms.length; i++) {
+        const a = arms[i];
+        if (a) a.rotation.z = (i === 0 ? -1 : 1) * 0.7 * k;
+      }
       if (nopeT > 0.45) nopeT = -1;
     }
     greetK = lerp(greetK, pose.greet && moveAmt < 0.05 ? 1 : 0, damp(7, dt));
@@ -582,12 +599,12 @@ export const createMascot = (): Mascot => {
   /** Victory dance: hop, spin, arms up, squash-stretch landings. */
   const animateDance = (time: number): void => {
     const t = danceT;
-    const hops = danceReduced ? [0, 0.5] : [0, 0.42, 0.84, 1.2];
+    const hops = danceReduced ? HOPS_REDUCED : HOPS;
     const hopLen = 0.36;
     let y = 0;
     let st = 1;
-    for (const [i, h0] of hops.entries()) {
-      const a = (t - h0) / hopLen;
+    for (let i = 0; i < hops.length; i++) {
+      const a = (t - (hops[i] ?? 0)) / hopLen;
       if (a >= 0 && a <= 1) {
         const big = i === hops.length - 1 ? 1.35 : 1;
         y = 4 * 0.42 * big * a * (1 - a);
@@ -608,7 +625,9 @@ export const createMascot = (): Mascot => {
       rig.rotation.y = s * s * (3 - 2 * s) * Math.PI * 2;
     }
     const wave = Math.sin(time * 16);
-    for (const [i, a] of arms.entries()) {
+    for (let i = 0; i < arms.length; i++) {
+          const a = arms[i];
+          if (!a) continue;
       const side = i === 0 ? -1 : 1;
       a.rotation.z = side * (2.5 + wave * 0.35 * side);
       a.rotation.x = -0.2;
@@ -652,7 +671,10 @@ export const createMascot = (): Mascot => {
         head.rotation.z = Math.sin(time * 2.2) * 0.12;
         for (const e of eyes) e.scale.set(EYE_SX, Math.sin(time * 5) > 0.8 ? 0.15 : EYE_SY, EYE_SZ);
       }
-      for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * (t < 0.3 ? 2.4 : 0.25);
+      for (let i = 0; i < arms.length; i++) {
+        const a = arms[i];
+        if (a) a.rotation.z = (i === 0 ? -1 : 1) * (t < 0.3 ? 2.4 : 0.25);
+      }
       if (deathEvents === 0 && t > 0.08) {
         deathEvents = 1;
         emit('puff', 1);
@@ -662,7 +684,10 @@ export const createMascot = (): Mascot => {
       if (t < hang) {
         rig.position.y = deathStartY;
         head.rotation.x = 0.5 * clamp(t / 0.12, 0, 1);
-        for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * (1.6 + Math.sin(time * 30 + i) * 0.5);
+        for (let i = 0; i < arms.length; i++) {
+        const a = arms[i];
+        if (a) a.rotation.z = (i === 0 ? -1 : 1) * (1.6 + Math.sin(time * 30 + i) * 0.5);
+      }
         for (const e of eyes) e.scale.set(EYE_SX * 1.15, EYE_SY * 1.22, EYE_SZ);
         footPos[0].y += Math.max(0, Math.sin(time * 30)) * 0.06;
         footPos[1].y += Math.max(0, -Math.sin(time * 30)) * 0.06;
@@ -671,7 +696,10 @@ export const createMascot = (): Mascot => {
         rig.position.y = deathStartY - 9 * ft * ft;
         const st = 1 + Math.min(0.25, ft);
         torso.scale.set(1 / Math.sqrt(st), st, 1 / Math.sqrt(st));
-        for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * 2.8;
+        for (let i = 0; i < arms.length; i++) {
+        const a = arms[i];
+        if (a) a.rotation.z = (i === 0 ? -1 : 1) * 2.8;
+      }
         if (deathEvents === 0 && rig.position.y < -0.9) {
           deathEvents = 1;
           emit('plop', 1);
@@ -691,7 +719,10 @@ export const createMascot = (): Mascot => {
         rig.position.z = -0.15 + e * 0.8;
         rig.rotation.x = e * (Math.PI * 2 + Math.PI / 2);
         rig.position.y = Math.sin(a * Math.PI) * 0.5 + e * 0.32;
-        for (const [i, arm] of arms.entries()) arm.rotation.z = (i === 0 ? -1 : 1) * 1.4;
+        for (let i = 0; i < arms.length; i++) {
+        const arm = arms[i];
+        if (arm) arm.rotation.z = (i === 0 ? -1 : 1) * 1.4;
+      }
         if (a >= 1) {
           const wig = Math.sin(time * 10);
           footPos[0].y += wig * 0.04;
@@ -779,6 +810,13 @@ export const createMascot = (): Mascot => {
     height: () => rig.position.y,
     onEvent: (cb) => {
       listener = cb;
+    },
+    feetWorld: () => {
+      root.updateMatrixWorld(true);
+      return feet.map((f, i) => {
+        const p = f.getWorldPosition(new Vector3());
+        return { x: p.x, y: p.y, z: p.z, planted: footDown[i] ?? false };
+      });
     },
     dispose: () => {
       for (const g of geos) g.dispose();

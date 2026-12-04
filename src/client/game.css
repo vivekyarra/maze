@@ -1,14 +1,9 @@
 @import './ui/tokens.css';
 
-/* ================= Letterbox & stage ================= */
+/* ================= Stage ================= */
+/* The 3D scene is full-bleed at every size and orientation; only cards keep phone proportions. */
 body {
-  background-color: #7f8580;
-  background-image:
-    linear-gradient(180deg, transparent 82%, #3f8f2e 82%, #58ad3c 100%),
-    repeating-linear-gradient(90deg, transparent 0 158px, rgba(25, 28, 26, 0.28) 158px 161px),
-    repeating-linear-gradient(0deg, transparent 0 78px, rgba(25, 28, 26, 0.14) 78px 80px),
-    linear-gradient(180deg, #a9ada7, #6c736d);
-  background-attachment: fixed;
+  background: linear-gradient(180deg, #58aeee 0%, #c9e9fb 45%, #6fc246 46%, #3f8f2e 100%) fixed;
 }
 
 .app {
@@ -29,17 +24,6 @@ body {
   overflow: clip;
   background: linear-gradient(180deg, #58aeee 0%, #c9e9fb 45%, #6fc246 46%, #3f8f2e 100%);
   isolation: isolate;
-}
-
-/* Wide screens: portrait column, letterboxed by the concrete wall */
-@media (min-width: 620px) {
-  .stage {
-    width: min(100%, calc(100dvh * 0.72));
-    max-width: 600px;
-    border-left: 4px solid var(--ink);
-    border-right: 4px solid var(--ink);
-    box-shadow: 0 0 0 7px rgba(255, 246, 227, 0.3), 0 0 60px rgba(0, 0, 0, 0.5);
-  }
 }
 
 .engine-host {

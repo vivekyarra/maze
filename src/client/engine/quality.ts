@@ -1,0 +1,216 @@
+// Adaptive render quality. Pure logic (no three.js / DOM) so it can be unit-tested:
+//   - a ladder of tiers (what each one costs: resolution, shadows, post, grass, shader detail, particles),
+//   - a starting tier guessed from the device,
+//   - a governor that watches frame times after warm-up and steps down (fast) or back up (slowly, once).
+
+export type QualityTier = {
+  name: 'minimal' | 'low' | 'medium' | 'high';
+  /** Device-pixel-ratio cap (the hard cap is 2 everywhere). */
+  maxPixelRatio: number;
+  /** The governor may lower the resolution to this before it gives up the tier. */
+  minPixelRatio: number;
+  /** Drawing-buffer budget in pixels: big screens render at a lower ratio instead of melting. */
+  pixelBudget: number;
+  /** Sun shadow map edge in texels. */
+  shadowMap: number;
+  /** 2 = bloom + FXAA + grade, 1 = FXAA + grade, 0 = straight to the canvas. */
+  post: 0 | 1 | 2;
+  /** Fraction of the grass clumps drawn. */
+  grass: number;
+  /** 1 = four noise taps in the wall weathering shader, 0 = two. */
+  wallDetail: 0 | 1;
+  /** Multiplier on particle bursts / ember rate. */
+  particles: number;
+};
+
+const HIGH: QualityTier = { name: 'high', maxPixelRatio: 2, minPixelRatio: 1, pixelBudget: 4.2e6, shadowMap: 1024, post: 2, grass: 1, wallDetail: 1, particles: 1 };
+export const TIERS: readonly QualityTier[] = [
+  { name: 'minimal', maxPixelRatio: 1, minPixelRatio: 0.7, pixelBudget: 0.9e6, shadowMap: 512, post: 0, grass: 0.3, wallDetail: 0, particles: 0.4 },
+  { name: 'low', maxPixelRatio: 1.25, minPixelRatio: 0.85, pixelBudget: 1.4e6, shadowMap: 512, post: 1, grass: 0.5, wallDetail: 0, particles: 0.6 },
+  { name: 'medium', maxPixelRatio: 1.5, minPixelRatio: 1, pixelBudget: 2.3e6, shadowMap: 1024, post: 1, grass: 0.75, wallDetail: 1, particles: 1 },
+  HIGH,
+];
+export const TOP_TIER = TIERS.length - 1;
+/** Never render above this device pixel ratio, whatever the screen says. */
+export const MAX_DPR = 2;
+
+export const tierAt = (i: number): QualityTier => TIERS[Math.max(0, Math.min(TOP_TIER, Math.round(i)))] ?? HIGH;
+
+
+export type DeviceHints = {
+  devicePixelRatio: number;
+  /** CSS pixels of the shorter / longer screen edge. */
+  screenMin: number;
+  screenMax: number;
+  /** navigator.hardwareConcurrency (0 = unknown). */
+  cores: number;
+  /** navigator.deviceMemory in GB (0 = unknown). */
+  memoryGb: number;
+  /** Touch-first device (phone / tablet). */
+  coarsePointer: boolean;
+};
+
+/** A sensible first tier before a single frame has been timed. */
+export const initialTier = (d: DeviceHints): number => {
+  const cores = d.cores > 0 ? d.cores : 4;
+  const mem = d.memoryGb > 0 ? d.memoryGb : 8;
+  if (cores <= 2 || mem <= 2) return 0;
+  if (cores <= 4 || mem <= 3) return 1;
+  const phone = d.coarsePointer && d.screenMin <= 520;
+  // mid-range phones: plenty of pixels to fill (dpr 2.5 - 3.5) on a small GPU
+  if (phone && (cores < 8 || mem < 6)) return 1;
+  if (d.coarsePointer && (cores < 8 || mem < 6)) return 2;
+  if (phone && d.devicePixelRatio >= 3 && d.screenMax >= 900) return 2;
+  if (cores < 8 && d.screenMax * d.screenMin * Math.min(MAX_DPR, d.devicePixelRatio) ** 2 > 3e6) return 2;
+  return TOP_TIER;
+};
+
+/** Pixel ratio for a view of w x h CSS pixels: device ratio, tier cap, hard cap and pixel budget. */
+export const pixelRatioFor = (tier: QualityTier, dpr: number, w: number, h: number, scale = 1): number => {
+  const cap = Math.min(MAX_DPR, tier.maxPixelRatio, Math.max(0.5, dpr));
+  const budget = Math.sqrt(tier.pixelBudget / Math.max(1, w * h));
+  const pr = Math.min(cap, budget) * scale;
+  return Math.max(0.5, Math.min(MAX_DPR, Math.round(pr * 20) / 20));
+};
+
+export type Governor = {
+  /** Feed one frame's real duration (seconds). Returns true when tier or scale changed. */
+  frame: (dt: number) => boolean;
+  tier: () => number;
+  /** Resolution scale inside the tier (1 = the tier's own cap). */
+  scale: () => number;
+  /** Pin a tier (debug / screenshots / tests); null = adaptive again. */
+  lock: (tier: number | null) => void;
+  locked: () => boolean;
+  /** Forget the current measurement window (tab was hidden, shaders were compiling...). */
+  hiccup: () => void;
+};
+
+export type GovernorOptions = {
+  /** Seconds ignored after start / every change (shader compiles, texture uploads, GC). */
+  warmup?: number;
+  /** Seconds per measurement window. */
+  window?: number;
+  /** Average frame time above this is over budget (seconds). */
+  slow?: number;
+  /** Average frame time above this drops straight away (seconds). */
+  awful?: number;
+  /** Average frame time below this counts as comfortable (seconds). */
+  fast?: number;
+  /** Comfortable seconds needed before trying one step back up. */
+  recover?: number;
+};
+
+/**
+ * Frame-time governor. Over budget for two windows in a row (or one terrible window): first shave
+ * the resolution inside the tier, then drop a tier. After a long comfortable stretch it tries one
+ * step back up; if that step has to be undone it never tries again (no see-sawing mid-run).
+ */
+export const createGovernor = (startTier: number, opts: GovernorOptions = {}): Governor => {
+  const warmup = opts.warmup ?? 2.5;
+  const win = opts.window ?? 1.5;
+  const slow = opts.slow ?? 1 / 45;
+  const awful = opts.awful ?? 1 / 28;
+  const fast = opts.fast ?? 1 / 57;
+  const recover = opts.recover ?? 20;
+
+  let tier = Math.max(0, Math.min(TOP_TIER, Math.round(startTier)));
+  let scale = 1;
+  let pinned = false;
+  let skip = warmup;
+  let acc = 0;
+  let frames = 0;
+  let worst = 0;
+  let slowWindows = 0;
+  let calm = 0;
+  /** seconds since the last step up (Infinity = none yet) */
+  let sinceUp = Infinity;
+  let upBanned = false;
+
+  const settle = (): void => {
+    skip = warmup;
+    acc = 0;
+    frames = 0;
+    worst = 0;
+    slowWindows = 0;
+    calm = 0;
+  };
+
+  const down = (): boolean => {
+    const t = tierAt(tier);
+    const floor = t.minPixelRatio / t.maxPixelRatio;
+    if (sinceUp < 12) upBanned = true;
+    if (scale > floor + 0.01) {
+      scale = Math.max(floor, scale - 0.15);
+    } else if (tier > 0) {
+      tier--;
+      scale = 1;
+    } else return false;
+    settle();
+    return true;
+  };
+
+  const up = (): boolean => {
+    if (upBanned) return false;
+    if (scale < 0.999) scale = Math.min(1, scale + 0.15);
+    else if (tier < TOP_TIER) tier++;
+    else return false;
+    sinceUp = 0;
+    settle();
+    return true;
+  };
+
+  return {
+    frame: (dt) => {
+      if (pinned || !(dt > 0)) return false;
+      sinceUp += dt;
+      if (skip > 0) {
+        skip -= dt;
+        return false;
+      }
+      // a single long frame (tab switch, GC pause) is not a trend: clamp its weight
+      const d = Math.min(dt, 0.1);
+      acc += d;
+      frames++;
+      if (d > worst) worst = d;
+      if (acc < win) return false;
+      // drop the single worst frame of the window from the average
+      const avg = frames > 1 ? (acc - worst) / (frames - 1) : acc;
+      acc = 0;
+      frames = 0;
+      worst = 0;
+      if (avg > awful) return down();
+      if (avg > slow) {
+        calm = 0;
+        if (++slowWindows >= 2) return down();
+        return false;
+      }
+      slowWindows = 0;
+      if (avg < fast) {
+        calm += win;
+        if (calm >= recover) {
+          calm = 0;
+          return up();
+        }
+      } else calm = 0;
+      return false;
+    },
+    tier: () => tier,
+    scale: () => scale,
+    lock: (t) => {
+      pinned = t !== null;
+      if (t !== null) {
+        tier = Math.max(0, Math.min(TOP_TIER, Math.round(t)));
+        scale = 1;
+      }
+      settle();
+    },
+    locked: () => pinned,
+    hiccup: () => {
+      acc = 0;
+      frames = 0;
+      worst = 0;
+      if (skip < 0.5) skip = 0.5;
+    },
+  };
+};

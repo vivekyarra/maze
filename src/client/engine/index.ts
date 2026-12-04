@@ -24,13 +24,14 @@ import {
 import { buildMaze3D, type Maze3D } from '../three/maze3d';
 import { createMascot, type MascotPose } from '../three/mascot';
 import { createMiniMap } from '../three/minimap';
-import { createParticles } from '../three/particles';
+import { createParticles, type ParticleSpec } from '../three/particles';
 import { createSceneKit, FOG_FAR, FOG_NEAR } from '../three/scene';
 import { createTraps, type TrapsView } from '../three/traps3d';
 import { createKeyboardInput } from '../input/keyboard';
 import { createPointerInput } from '../input/touch';
 import type { CreateEngine, Engine, HintKind, MoveMode } from './contract';
 import { createGrid, type Grid } from './grid';
+import { createGovernor, initialTier, pixelRatioFor, tierAt, TIERS, type DeviceHints } from './quality';
 import { createRunner, type Runner } from './runner';
 
 /** Dev/test-only hooks (sandbox, automated checks). Not part of the UI contract. */
@@ -52,6 +53,20 @@ export type EngineDebug = {
     /** Simulated seconds since the run started. */
     simTime: number;
   };
+  /** renderer.info for the last frame (all passes, shadow pass included). */
+  info: () => { calls: number; triangles: number; geometries: number; textures: number; programs: number };
+  /** Adaptive quality state. */
+  quality: () => { tier: number; name: string; scale: number; locked: boolean; pixelRatio: number };
+  /** Pin a quality tier (0..3), or null for adaptive. */
+  lockQuality: (tier: number | null) => void;
+  /** true: the frame loop stops advancing on its own; drive it with step(). */
+  setManual: (on: boolean) => void;
+  /** Advance the whole engine by n fixed steps of dt seconds and draw the last one. */
+  step: (dt: number, n?: number) => void;
+  /** Follow camera: distance behind Pebble, downward pitch (rad), height, world position. */
+  camera: () => { dist: number; pitch: number; height: number; x: number; y: number; z: number };
+  /** Gait probe: world position of each foot (x, y, z) and whether it is planted. */
+  feet: () => { x: number; y: number; z: number; planted: boolean }[];
 };
 export const engineDebug = new WeakMap<Engine, EngineDebug>();
 
@@ -143,29 +158,48 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   let hero = 1;
   let peek = 0;
   // breadcrumbs of where Pebble has just been: the follow camera sits back along this trail
-  const trail: { x: number; z: number }[] = [];
+  // (fixed ring buffer: no per-frame garbage)
+  const TRAIL_N = 40;
+  const trailX = new Float32Array(TRAIL_N);
+  const trailZ = new Float32Array(TRAIL_N);
+  let trailHead = 0; // next write slot
+  let trailLen = 0;
   const TRAIL_BACK = 3.8;
-  const trailYaw = (): number | undefined => {
+  const NO_YAW = Number.NaN;
+  /** Yaw towards the point TRAIL_BACK units back along the trail, NaN when the trail is too short. */
+  const trailYaw = (): number => {
     let px = mpos.x;
     let pz = mpos.z;
     let acc = 0;
-    for (let i = trail.length - 1; i >= 0; i--) {
-      const q = trail[i];
-      if (!q) break;
-      const seg = Math.hypot(q.x - px, q.z - pz);
+    for (let k = 1; k <= trailLen; k++) {
+      const i = (trailHead - k + TRAIL_N * 2) % TRAIL_N;
+      const qx = trailX[i] ?? 0;
+      const qz = trailZ[i] ?? 0;
+      const seg = Math.hypot(qx - px, qz - pz);
       if (acc + seg >= TRAIL_BACK && seg > 1e-6) {
         const f = (TRAIL_BACK - acc) / seg;
-        return Math.atan2(px + (q.x - px) * f - mpos.x, pz + (q.z - pz) * f - mpos.z);
+        return Math.atan2(px + (qx - px) * f - mpos.x, pz + (qz - pz) * f - mpos.z);
       }
       acc += seg;
-      px = q.x;
-      pz = q.z;
+      px = qx;
+      pz = qz;
     }
     // short trail (start of a run, just turned on the spot): only trust it once it has some length
-    return acc > 1.2 ? Math.atan2(px - mpos.x, pz - mpos.z) : undefined;
+    return acc > 1.2 ? Math.atan2(px - mpos.x, pz - mpos.z) : NO_YAW;
   };
   const dropTrail = (): void => {
-    trail.length = 0;
+    trailLen = 0;
+    trailHead = 0;
+  };
+  const pushTrail = (x: number, z: number): void => {
+    if (trailLen > 0) {
+      const i = (trailHead - 1 + TRAIL_N) % TRAIL_N;
+      if (Math.hypot((trailX[i] ?? 0) - x, (trailZ[i] ?? 0) - z) <= 0.18) return;
+    }
+    trailX[trailHead] = x;
+    trailZ[trailHead] = z;
+    trailHead = (trailHead + 1) % TRAIL_N;
+    if (trailLen < TRAIL_N) trailLen++;
   };
 
   // input sources
@@ -209,114 +243,121 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   });
 
   // ---------- particles helpers ----------
-  const burst = (
-    n: number,
-    x: number,
-    y: number,
-    z: number,
-    colors: readonly string[],
-    opts: { speed: number; up: number; life: number; size: number; gravity: number; drag?: number; grow?: number },
-    sys = soft,
-  ): void => {
+  type BurstOpts = { speed: number; up: number; life: number; size: number; gravity: number; drag?: number; grow?: number };
+  const spec: ParticleSpec = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, size: 0, color: '#ffffff', gravity: 0, drag: 0, grow: 1 };
+  /** adaptive quality: fewer particles per burst on slow devices */
+  let particleK = 1;
+  const burst = (count: number, x: number, y: number, z: number, colors: readonly string[], opts: BurstOpts, sys = soft): void => {
+    const n = Math.max(1, Math.round(count * particleK));
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
-      const s = opts.speed * (0.4 + Math.random() * 0.6);
-      sys.emit({
-        x: x + (Math.random() - 0.5) * 0.2,
-        y: y + Math.random() * 0.1,
-        z: z + (Math.random() - 0.5) * 0.2,
-        vx: Math.cos(a) * s,
-        vy: opts.up * (0.5 + Math.random() * 0.7),
-        vz: Math.sin(a) * s,
-        life: opts.life * (0.7 + Math.random() * 0.5),
-        size: opts.size * (0.7 + Math.random() * 0.6),
-        color: colors[Math.floor(Math.random() * colors.length)] ?? '#ffffff',
-        gravity: opts.gravity,
-        drag: opts.drag ?? 1.5,
-        grow: opts.grow ?? 1,
-      });
+      const sp = opts.speed * (0.4 + Math.random() * 0.6);
+      spec.x = x + (Math.random() - 0.5) * 0.2;
+      spec.y = y + Math.random() * 0.1;
+      spec.z = z + (Math.random() - 0.5) * 0.2;
+      spec.vx = Math.cos(a) * sp;
+      spec.vy = opts.up * (0.5 + Math.random() * 0.7);
+      spec.vz = Math.sin(a) * sp;
+      spec.life = opts.life * (0.7 + Math.random() * 0.5);
+      spec.size = opts.size * (0.7 + Math.random() * 0.6);
+      spec.color = colors[Math.floor(Math.random() * colors.length)] ?? '#ffffff';
+      spec.gravity = opts.gravity;
+      spec.drag = opts.drag ?? 1.5;
+      spec.grow = opts.grow ?? 1;
+      sys.emit(spec);
     }
   };
+  // colour sets and burst shapes live here once (nothing is allocated when a foot lands)
+  const C_GRASS = ['#8fb85a', '#6e9a3e', '#b7d27e'];
+  const C_LAND = ['#8fb85a', '#a9c873', '#7a6a4a'];
+  const C_SMOKE = ['#4a4440', '#6b6560', '#2f2a27'];
+  const C_SPARK = ['#ffb347', '#ff7a2a', '#ffd166'];
+  const C_DIRT = ['#6b5238', '#8a6c48', '#5d8a34'];
+  const C_LEAF = ['#7fae45', '#5c8f2e', '#a8d066'];
+  const C_DUST = ['#cfcac2', '#e0dbd2'];
+  const B_STEP: BurstOpts = { speed: 0.4, up: 0.4, life: 0.45, size: 0.09, gravity: 0.6, grow: 2 };
+  const B_LAND: BurstOpts = { speed: 1.1, up: 0.5, life: 0.5, size: 0.12, gravity: 0.8, grow: 2.2 };
+  const B_SMOKE: BurstOpts = { speed: 0.8, up: 1.3, life: 1.3, size: 0.32, gravity: -0.4, drag: 1.4, grow: 2.4 };
+  const B_SPARK: BurstOpts = { speed: 1.6, up: 2, life: 0.7, size: 0.07, gravity: 2 };
+  const B_DIRT: BurstOpts = { speed: 1.4, up: 1.6, life: 0.7, size: 0.13, gravity: 4, grow: 1.6 };
+  const B_LEAF: BurstOpts = { speed: 1.6, up: 1.6, life: 1.0, size: 0.1, gravity: 2.5 };
+  const B_DUST: BurstOpts = { speed: 0.6, up: 0.6, life: 0.5, size: 0.1, gravity: 1.5, grow: 1.8 };
 
   mascot.onEvent((e, i) => {
     const { x, z } = mpos;
     if (e === 'step') {
       callbacks.onSfx('step', i);
       if (i > 0.7 && Math.random() < 0.5) {
-        burst(2, x, 0.05, z, ['#8fb85a', '#6e9a3e', '#b7d27e'], { speed: 0.4, up: 0.4, life: 0.45, size: 0.09, gravity: 0.6, grow: 2 });
+        burst(2, x, 0.05, z, C_GRASS, B_STEP);
       }
     } else if (e === 'land' || e === 'dance-land') {
-      burst(6, x, 0.05, z, ['#8fb85a', '#a9c873', '#7a6a4a'], { speed: 1.1, up: 0.5, life: 0.5, size: 0.12, gravity: 0.8, grow: 2.2 });
+      burst(6, x, 0.05, z, C_LAND, B_LAND);
       if (e === 'dance-land') callbacks.onSfx('step', 1);
     } else if (e === 'puff') {
-      burst(16, x, 0.6, z, ['#4a4440', '#6b6560', '#2f2a27'], { speed: 0.8, up: 1.3, life: 1.3, size: 0.32, gravity: -0.4, drag: 1.4, grow: 2.4 });
-      burst(12, x, 0.5, z, ['#ffb347', '#ff7a2a', '#ffd166'], { speed: 1.6, up: 2, life: 0.7, size: 0.07, gravity: 2 }, additive);
+      burst(16, x, 0.6, z, C_SMOKE, B_SMOKE);
+      burst(12, x, 0.5, z, C_SPARK, B_SPARK, additive);
     } else if (e === 'plop') {
-      burst(14, x, 0.05, z, ['#6b5238', '#8a6c48', '#5d8a34'], { speed: 1.4, up: 1.6, life: 0.7, size: 0.13, gravity: 4, grow: 1.6 });
+      burst(14, x, 0.05, z, C_DIRT, B_DIRT);
     } else if (e === 'snag') {
-      burst(12, x, 0.7, z, ['#7fae45', '#5c8f2e', '#a8d066'], { speed: 1.6, up: 1.6, life: 1.0, size: 0.1, gravity: 2.5 });
+      burst(12, x, 0.7, z, C_LEAF, B_LEAF);
     }
   });
 
-  // ---------- sizing ----------
+  // ---------- sizing & adaptive quality ----------
+  const deviceHints = (): DeviceHints => {
+    const sw = window.screen?.width || window.innerWidth || 0;
+    const sh = window.screen?.height || window.innerHeight || 0;
+    const mem: unknown = Reflect.get(navigator, 'deviceMemory');
+    let coarse = false;
+    try {
+      coarse = window.matchMedia('(pointer: coarse)').matches;
+    } catch {
+      /* ignore */
+    }
+    return {
+      devicePixelRatio: window.devicePixelRatio || 1,
+      screenMin: Math.min(sw, sh),
+      screenMax: Math.max(sw, sh),
+      cores: navigator.hardwareConcurrency || 0,
+      memoryGb: typeof mem === 'number' ? mem : 0,
+      coarsePointer: coarse,
+    };
+  };
+  const governor = createGovernor(initialTier(deviceHints()));
   let viewH = 1;
-  let pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  let pixelRatio = 1;
+  /** Wide views get a longer lens: vertical field of view in degrees for an aspect ratio. */
+  const fovFor = (aspect: number): number =>
+    aspect <= 1 ? lerp(80, 73, clamp((aspect - 0.5) / 0.5, 0, 1)) : lerp(73, 56, clamp((aspect - 1) / 0.9, 0, 1));
   const resize = (): void => {
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
     viewH = h;
+    pixelRatio = pixelRatioFor(tierAt(governor.tier()), window.devicePixelRatio || 1, w, h, governor.scale());
     kit.setSize(w, h, pixelRatio);
     camera.aspect = w / h;
     // tall phone screens get a wider lens so the corridor does not feel like a slot
-    camera.fov = lerp(80, 66, clamp((w / h - 0.5) / 1.0, 0, 1));
+    camera.fov = fovFor(w / h);
     camera.updateProjectionMatrix();
     const s = (h * pixelRatio) / (2 * Math.tan((camera.fov * Math.PI) / 360));
     additive.setScale(s);
     soft.setScale(s);
   };
+  /** Push the current tier into every system that has a quality knob. */
+  const applyQuality = (): void => {
+    const t = tierAt(governor.tier());
+    kit.setQuality(t.post);
+    kit.setShadowMapSize(t.shadowMap);
+    maze3d?.setDetail(t.grass, t.wallDetail);
+    traps?.setDetail(t.particles);
+    particleK = t.particles;
+    resize();
+  };
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => resize()) : null;
   ro?.observe(container);
   window.addEventListener('resize', resize);
   window.addEventListener('orientationchange', resize);
-  resize();
-
-  // adaptive resolution
-  let perfAcc = 0;
-  let perfFrames = 0;
-  let lastDrop = 0;
-  const adapt = (dtReal: number, now: number): void => {
-    perfAcc += dtReal;
-    perfFrames++;
-    if (perfAcc < 1.5) return;
-    const avg = perfAcc / perfFrames;
-    perfAcc = 0;
-    perfFrames = 0;
-    const cap = Math.min(window.devicePixelRatio || 1, 2);
-    // degrade: pixel ratio first, then post quality; recover in reverse, slowly
-    if (avg > 0.022) {
-      lastDrop = now;
-      if (pixelRatio > 1.25) {
-        pixelRatio = Math.max(1, pixelRatio - 0.25);
-        resize();
-      } else if (kit.quality() > 0) {
-        kit.setQuality(kit.quality() - 1);
-      } else if (pixelRatio > 0.75) {
-        pixelRatio = Math.max(0.75, pixelRatio - 0.25);
-        resize();
-      }
-    } else if (avg < 0.0135 && now - lastDrop > 10000) {
-      lastDrop = now;
-      if (pixelRatio < 1) {
-        pixelRatio = Math.min(1, pixelRatio + 0.25);
-        resize();
-      } else if (kit.quality() < 2) {
-        kit.setQuality(kit.quality() + 1);
-      } else if (pixelRatio < cap) {
-        pixelRatio = Math.min(cap, pixelRatio + 0.25);
-        resize();
-      }
-    }
-  };
+  applyQuality();
 
   // ---------- runner events ----------
   const makeRunner = (m: RunnerMaze, g: Grid): Runner =>
@@ -337,7 +378,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
         rig.shake(0.7);
         const fx = mpos.x - Math.sin(yawS) * 0.35;
         const fz = mpos.z - Math.cos(yawS) * 0.35;
-        burst(5, fx, 0.4, fz, ['#cfcac2', '#e0dbd2'], { speed: 0.6, up: 0.6, life: 0.5, size: 0.1, gravity: 1.5, grow: 1.8 });
+        burst(5, fx, 0.4, fz, C_DUST, B_DUST);
         callbacks.onMoveModeChange(runner?.getMode() ?? 'stop', false);
       },
       nope: () => {
@@ -411,6 +452,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     scene.add(maze3d.group);
     traps = createTraps(m.traps, grid, additive);
     scene.add(traps.group);
+    applyQuality();
     runner = makeRunner(m, grid);
     runner.reset(m.start, m.startDir);
     minimap.setMaze(m, grid);
@@ -440,18 +482,39 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     if (snapCam) rig.snap(followInput(), grid);
   };
 
-  const followInput = (): FollowInput => ({
-    x: mpos.x,
-    z: mpos.z,
-    yaw: yawS,
-    hop: mascot.height(),
-    hero,
-    peek,
-    ...(runner && running && !ghost && runner.speed() > 0.3 ? { trailYaw: trailYaw() } : {}),
+  const fi: FollowInput = {
+    x: 0,
+    z: 0,
+    yaw: 0,
+    hop: 0,
     side: 0,
     noClip: false,
     lift: 0,
-  });
+    back: undefined,
+    lookAhead: undefined,
+    hero: 0,
+    trailYaw: undefined,
+    cine: false,
+    peek: 0,
+  };
+  /** Fills the shared follow-camera input for this frame (one object, reused). */
+  const followInput = (): FollowInput => {
+    fi.x = mpos.x;
+    fi.z = mpos.z;
+    fi.yaw = yawS;
+    fi.hop = mascot.height();
+    fi.hero = hero;
+    fi.peek = peek;
+    const ty = runner && running && !ghost && runner.speed() > 0.3 ? trailYaw() : NO_YAW;
+    fi.trailYaw = Number.isNaN(ty) ? undefined : ty;
+    fi.side = 0;
+    fi.noClip = false;
+    fi.lift = 0;
+    fi.cine = false;
+    fi.back = undefined;
+    fi.lookAhead = undefined;
+    return fi;
+  };
 
   const startRun = (bs: readonly import('../../shared/api').Bubble[]): void => {
     if (!maze || !runner || !traps) return;
@@ -491,11 +554,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const tx = (v.x + off.x) * CELL;
     const tz = (v.y + off.z) * CELL;
     mpos.set(tx, 0, tz);
-    const lastCrumb = trail[trail.length - 1];
-    if (!lastCrumb || Math.hypot(lastCrumb.x - tx, lastCrumb.z - tz) > 0.18) {
-      trail.push({ x: tx, z: tz });
-      if (trail.length > 40) trail.shift();
-    }
+    pushTrail(tx, tz);
     const spd = runner.speed();
     const targetYaw = spd > 0.05 || runner.action().kind !== 'none' ? yawOfVec(v.tx, v.ty) : yawOfDir(runner.dir());
     const prev = yawS;
@@ -540,8 +599,18 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   };
 
   /** Escape celebration: run into the glowing arch, turn to camera, dance, confetti. */
-  const stepEscape = (dt: number): { side: number; yaw: number | null; back: number; look: number } => {
-    const res: { side: number; yaw: number | null; back: number; look: number } = { side: 0, yaw: null, back: BACK, look: 3.6 };
+  type EscapeShot = { side: number; yaw: number | null; back: number; look: number };
+  const escapeShot: EscapeShot = { side: 0, yaw: null, back: BACK, look: 3.6 };
+  const CONFETTI = ['#ff6b6b', '#ffd93d', '#6bcB77', '#4d96ff', '#c77dff', '#ff9f43'];
+  const C_GLITTER = ['#fff4c2', '#ffe08a', '#ffffff'];
+  const B_CONFETTI: BurstOpts = { speed: 2.6, up: 3.2, life: 1.9, size: 0.1, gravity: 3.2, drag: 1.1 };
+  const B_GLITTER: BurstOpts = { speed: 2.2, up: 2.4, life: 1.1, size: 0.08, gravity: 0.5, drag: 1.2 };
+  const stepEscape = (dt: number): EscapeShot => {
+    const res = escapeShot;
+    res.side = 0;
+    res.yaw = null;
+    res.back = BACK;
+    res.look = 3.6;
     if (!escape || !maze || !maze3d) return res;
     if (!escape.arrived) return res;
     escape.t += dt;
@@ -567,9 +636,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       escape.confetti = true;
       callbacks.onSfx('escape');
       const ex = maze3d.exitWorld();
-      const cols = ['#ff6b6b', '#ffd93d', '#6bcB77', '#4d96ff', '#c77dff', '#ff9f43'];
-      burst(reduced ? 24 : 46, ex.x, 2.0, ex.z, cols, { speed: 2.6, up: 3.2, life: 1.9, size: 0.1, gravity: 3.2, drag: 1.1 });
-      burst(reduced ? 18 : 34, ex.x, 1.2, ex.z, ['#fff4c2', '#ffe08a', '#ffffff'], { speed: 2.2, up: 2.4, life: 1.1, size: 0.08, gravity: 0.5, drag: 1.2 }, additive);
+      burst(reduced ? 24 : 46, ex.x, 2.0, ex.z, CONFETTI, B_CONFETTI);
+      burst(reduced ? 18 : 34, ex.x, 1.2, ex.z, C_GLITTER, B_GLITTER, additive);
     }
     if (t > 0.72 && t - dt <= 0.72) mascot.celebrate(reduced);
     // camera: look at the arch from inside the cell, gently orbiting toward Pebble's front
@@ -616,22 +684,28 @@ export const createEngine: CreateEngine = (container, callbacks) => {
 
   // one flickering point light parked on the nearest fire-looking trap, one warm spill at the exit
   const stepLights = (time: number): void => {
-    let best: { x: number; z: number } | null = null;
+    let found = false;
+    let bestX = 0;
+    let bestZ = 0;
     let bestD = 7.5;
-    for (const t of maze?.traps ?? []) {
-      if (t.looks !== 'fire') continue;
+    const list = maze?.traps;
+    for (let i = 0; list && i < list.length; i++) {
+      const t = list[i];
+      if (!t || t.looks !== 'fire') continue;
       if (truth && truth.get(t.id) !== undefined && death?.trapId === t.id && death.trueType !== 'fire') continue;
       const x = t.x * CELL;
       const z = t.y * CELL;
       const d = Math.hypot(x - mpos.x, z - mpos.z);
       if (d < bestD) {
         bestD = d;
-        best = { x, z };
+        bestX = x;
+        bestZ = z;
+        found = true;
       }
     }
     const fl = kit.fireLight;
-    if (best) {
-      fl.position.set(best.x, 0.9, best.z);
+    if (found) {
+      fl.position.set(bestX, 0.9, bestZ);
       const flick = 0.82 + Math.sin(time * 17.3) * 0.08 + Math.sin(time * 29.1 + 1.3) * 0.06 + Math.sin(time * 7.7) * 0.05;
       fl.intensity = 3.5 * flick * clamp((7.5 - bestD) / 2, 0, 1);
     } else {
@@ -646,14 +720,22 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   };
 
   let mapAcc = 0;
+  /** test hook: the rAF loop idles and frames are advanced by hand (deterministic stills) */
+  let manual = false;
   const frame = (now: number): void => {
     raf = 0;
     if (disposed || paused || hidden) return;
     raf = requestAnimationFrame(frame);
-    if (!compiled) return;
-    const dtReal = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
+    if (!compiled || manual) return;
+    const gap = last ? (now - last) / 1000 : 1 / 60;
     last = now;
-    adapt(dtReal, now);
+    // the governor sees the true frame time; the simulation never steps more than 50 ms
+    if (gap > 0.25) governor.hiccup();
+    else if (governor.frame(gap)) applyQuality();
+    tick(Math.min(0.05, gap));
+  };
+
+  const tick = (dtReal: number, draw = true): void => {
     fpsTick(dtReal);
     const scale = stepDeath(dtReal);
     const dt = dtReal * scale;
@@ -663,14 +745,15 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     let lift = 0;
     let noClip = false;
     let camYaw: number | null = null;
-    let back: number | undefined;
-    let look: number | undefined;
+    let back = -1;
+    let look = -1;
     stepTint(dtReal);
     const heroTarget = !running && !ghost && !glide && !death && !escape ? 1 : 0;
     hero = heroTarget > hero ? Math.min(1, hero + dtReal / 0.9) : Math.max(0, hero - dtReal / 0.8);
     pose.greet = heroTarget === 1;
     if (ghost || glide) {
       stepGhost(dtReal);
+      peek = 0;
       if (glide) {
         noClip = true;
         const d = Math.hypot(glide.toX - glide.fromX, glide.toZ - glide.fromZ);
@@ -687,27 +770,32 @@ export const createEngine: CreateEngine = (container, callbacks) => {
         back = e.back;
         look = e.look;
       }
-      const a = pose.action;
-      side = a !== 'none' ? 1 : death ? 0.8 : 0;
+      // a quick side angle for jumps and rolls; a death is watched from straight behind, a step back
+      side = death ? 0.3 : pose.action !== 'none' ? 1 : 0;
+      if (death) back = BACK + 0.9;
     }
     mascot.root.position.copy(mpos);
     mascot.root.rotation.y = yawS;
     mascot.update(dt, simTime, pose);
 
-    const fi: FollowInput = { ...followInput(), side: side * (1 - hero), noClip, lift };
-    if (camYaw !== null) fi.yaw = camYaw;
-    if (back !== undefined) fi.back = back;
-    if (look !== undefined) fi.lookAhead = look;
+    const f = followInput();
+    f.side = side * (1 - hero);
+    f.noClip = noClip;
+    f.lift = lift;
+    if (camYaw !== null) f.yaw = camYaw;
+    if (back >= 0) f.back = back;
+    if (look >= 0) f.lookAhead = look;
     if (escape?.arrived && maze) {
       // anchor the celebration camera on the exit cell so the arch never pushes it into the walls
-      fi.cine = true;
-      fi.peek = 0;
-      fi.x = maze.exit.x * CELL;
-      fi.z = maze.exit.y * CELL;
+      f.cine = true;
+      f.peek = 0;
+      f.x = maze.exit.x * CELL;
+      f.z = maze.exit.y * CELL;
     }
-    rig.update(dtReal, fi, grid, reduced);
+    rig.update(dtReal, f, grid, reduced);
     const ow = rig.overviewWeight();
-    kit.setFogRange(lerp(FOG_NEAR, 120, ow), lerp(FOG_FAR, 200, ow));
+    const fogFar = lerp(FOG_FAR, 200, ow);
+    kit.setFogRange(lerp(FOG_NEAR, 120, ow), fogFar);
 
     traps?.update(dt, simTime, camera, viewH);
     if (grid) {
@@ -717,7 +805,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     }
     additive.update(dt);
     soft.update(dt);
-    maze3d?.update(simTime, escape?.flare ?? 0);
+    maze3d?.update(simTime, escape?.flare ?? 0, camera.position.x, camera.position.z, fogFar + 2);
 
     stepLights(simTime);
     kit.followShadow(mpos.x, mpos.z);
@@ -725,20 +813,21 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     mapAcc += dtReal;
     if (mapAcc > 0.1) {
       mapAcc = 0;
-      drawMap();
+      // the mini-map is only on screen in ghost mode
+      if (ghost) drawMap();
     }
-    kit.render();
+    if (draw) kit.render();
   };
 
+  const mapState: Parameters<typeof minimap.draw>[0] = { px: 0, py: 0, yaw: 0, truth: null, focusTrap: null, ghost: false };
   const drawMap = (): void => {
-    minimap.draw({
-      px: mpos.x / CELL,
-      py: mpos.z / CELL,
-      yaw: yawS,
-      truth: ghost ? truth : null,
-      focusTrap,
-      ghost,
-    });
+    mapState.px = mpos.x / CELL;
+    mapState.py = mpos.z / CELL;
+    mapState.yaw = yawS;
+    mapState.truth = ghost ? truth : null;
+    mapState.focusTrap = focusTrap;
+    mapState.ghost = ghost;
+    minimap.draw(mapState);
   };
 
   const renderOnce = (): void => {
@@ -754,6 +843,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
 
   const onVisibility = (): void => {
     hidden = document.visibilityState === 'hidden';
+    governor.hiccup();
     if (hidden) {
       pointer.releaseAll();
       keyboard.releaseAll();
@@ -949,6 +1039,31 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       escaped: runner?.isEscaped() ?? false,
       fps: fpsEst,
       pixelRatio,
+    }),
+    quality: () => {
+      const t = tierAt(governor.tier());
+      return { tier: governor.tier(), name: t.name, scale: governor.scale(), locked: governor.locked(), pixelRatio };
+    },
+    lockQuality: (t) => {
+      governor.lock(t === null ? null : clamp(t, 0, TIERS.length - 1));
+      applyQuality();
+    },
+    setManual: (on) => {
+      manual = on;
+      last = 0;
+    },
+    step: (dt, n = 1) => {
+      if (!compiled || disposed) return;
+      for (let i = 0; i < n; i++) tick(dt, i === n - 1);
+    },
+    camera: () => ({ ...rig.debug(), x: camera.position.x, y: camera.position.y, z: camera.position.z }),
+    feet: () => mascot.feetWorld(),
+    info: () => ({
+      calls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles,
+      geometries: renderer.info.memory.geometries,
+      textures: renderer.info.memory.textures,
+      programs: renderer.info.programs?.length ?? 0,
     }),
   });
   const fpsTick = (dt: number): void => {

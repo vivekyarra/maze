@@ -15,8 +15,8 @@ export type FollowInput = {
   noClip: boolean;
   lift: number;
   /** Desired distance behind (units) and look-ahead (units) — defaults BACK / LOOK_AHEAD. */
-  back?: number;
-  lookAhead?: number;
+  back?: number | undefined;
+  lookAhead?: number | undefined;
   /** 0..1: hero shot — the camera orbits round to Pebble's front (ready screen), 0 = follow cam. */
   hero?: number;
   /**
@@ -41,12 +41,25 @@ export type CameraRig = {
   clearOverview: () => void;
   isOverview: () => boolean;
   overviewWeight: () => number;
+  /** Current distance behind the target and downward pitch (radians) of the follow shot (tests). */
+  debug: () => { dist: number; pitch: number; height: number };
 };
 
 export const BACK = 4.3;
 export const CAM_HEIGHT = 2.1;
 const LOOK_AHEAD = 4.8;
 const LOOK_Y = 1.0;
+const DEG = Math.PI / 180;
+/** Downward tilt of the open-corridor follow shot. */
+const PITCH_OPEN = 7 * DEG;
+/** Never tilt further down than this... */
+const PITCH_MAX = 31 * DEG;
+/** ...and always keep the horizon this far inside the top of the frame (never a shot of the grass). */
+const HORIZON_MARGIN = 6 * DEG;
+/** Pebble's body centre sits at most this fraction of the half-frame below the middle. */
+const FRAME_K = 0.6;
+/** The camera never comes closer to Pebble than this (it would be inside his head). */
+const MIN_DIST = 0.95;
 const FRONT_MAX = 6.8;
 const HERO_BACK = 2.5;
 const HERO_H = 1.0;
@@ -59,6 +72,10 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   let sideK = 0;
   let wallK = 0;
   let peekK = 0;
+  let pitchS = PITCH_OPEN;
+  let heightS = CAM_HEIGHT;
+  let aimS = 0;
+  let wasScripted = false;
   let shakeAmt = 0;
   let shakeT = 0;
   const pos = new Vector3();
@@ -83,12 +100,37 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     return want;
   };
 
+  /**
+   * The yaw to sit at: the wanted one, or (when a wall or corner post squeezes that ray to almost
+   * nothing) the nearest direction that leaves room for the camera behind Pebble.
+   */
+  const roomyYaw = (x: number, z: number, want: number, grid: Grid | null, need: number): number => {
+    if (!grid) return want;
+    let best = want;
+    let bestD = clampDist(x, z, Math.sin(want), Math.cos(want), grid, need);
+    if (bestD >= need - 0.07) return want;
+    for (let i = 1; i <= 6; i++) {
+      for (let sgn = -1; sgn <= 1; sgn += 2) {
+        const y = want + sgn * i * 0.26;
+        const d = clampDist(x, z, Math.sin(y), Math.cos(y), grid, need);
+        if (d > bestD + 0.12) {
+          bestD = d;
+          best = y;
+        }
+      }
+      if (bestD >= need - 0.07) break;
+    }
+    return best;
+  };
+
   const compute = (dt: number, inp: FollowInput, grid: Grid | null, reduced: boolean, instant: boolean): void => {
     const sideTarget = inp.side * (reduced ? 0.12 : 0.42);
     sideK = instant ? sideTarget : sideK + (sideTarget - sideK) * damp(5, dt);
     const he = easeInOut(clamp(inp.hero ?? 0, 0, 1));
     const follow = inp.trailYaw ?? inp.yaw;
-    const yawTarget = (he > 0 ? inp.yaw : follow) + sideK + Math.PI * he;
+    const scripted = inp.noClip || inp.cine === true;
+    let yawTarget = (he > 0 ? inp.yaw : follow) + sideK + Math.PI * he;
+    if (!scripted && he <= 0) yawTarget = roomyYaw(inp.x, inp.z, yawTarget, grid, MIN_DIST + 0.12);
     yaw = instant || he > 0 ? yawTarget : yaw + wrapAngle(yawTarget - yaw) * damp(inp.trailYaw === undefined ? 5.5 : 8, dt);
     const bx = Math.sin(yaw);
     const bz = Math.cos(yaw);
@@ -100,7 +142,7 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     else dist += (maxD - dist) * damp(3.5, dt);
     const close = clamp((want - dist) / want, 0, 1);
     // free run ahead of Pebble along his own heading: when a wall is close in front, tip the
-    // camera down onto the junction floor (side openings stay visible) instead of staring at concrete
+    // camera down a little onto the junction floor (side openings stay visible)
     let front = FRONT_MAX;
     if (grid && !inp.noClip) {
       const fx = -Math.sin(inp.yaw);
@@ -112,13 +154,10 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
         }
       }
     }
-    const wallTarget = inp.noClip || inp.cine ? 0 : clamp(1 - (front - 1.2) / 2.4, 0, 1);
+    const wallTarget = scripted ? 0 : clamp(1 - (front - 1.2) / 2.4, 0, 1);
     wallK = instant ? wallTarget : wallK + (wallTarget - wallK) * damp(4, dt);
     const peekTarget = clamp(inp.peek ?? 0, 0, 1);
     peekK = instant ? peekTarget : peekK + (peekTarget - peekK) * damp(3.2, dt);
-    // crane up a little when the walls push the camera in: Pebble sits at the bottom of the frame
-    // and the view still runs down the corridor (never a top-down shot of his head)
-    const raise = (close * 2.0 + Math.max(wallK * 0.85, peekK * 0.75) * (1 - close)) * (1 - he);
     // over-the-shoulder: shift right (fades out when cramped / in side views)
     const rx = Math.cos(yaw);
     const rz = -Math.sin(yaw);
@@ -128,17 +167,78 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
       while (sh > 0.02 && !grid.pointFree(inp.x + bx * dist + rx * sh, inp.z + bz * dist + rz * sh, 0.18)) sh -= 0.04;
     }
     sh = Math.max(0, sh);
-    pos.set(inp.x + bx * dist + rx * sh, lerp(CAM_HEIGHT, HERO_H, he) + inp.hop * 0.35 + raise + inp.lift, inp.z + bz * dist + rz * sh);
-    const open2 = (1 - close) * (1 - close);
-    const ahead2 = Math.min(ahead * open2 + 0.3, lerp(ahead, Math.max(0.6, front - 0.3), wallK)) * (1 - he);
-    // look ahead mostly along the mascot's own heading (leads into turns)
-    look.set(
-      inp.x - (bx * 0.4 + Math.sin(inp.yaw) * 0.6) * ahead2 + rx * sh * 0.5,
-      lerp(lerp(LOOK_Y, 0.7, Math.max(close, wallK * 0.8, peekK * 0.9)), 0.66, he) + inp.hop * 0.5,
-      inp.z - (bz * 0.4 + Math.cos(inp.yaw) * 0.6) * ahead2 + rz * sh * 0.5,
-    );
-    if (instant) lookS.copy(look);
-    else lookS.lerp(look, damp(14, dt));
+
+    if (scripted) {
+      // ghost glides / escape celebration: the authored crane shot, aimed at a point ahead of the target
+      const raise = close * 2.0 * (1 - he);
+      pos.set(inp.x + bx * dist + rx * sh, lerp(CAM_HEIGHT, HERO_H, he) + inp.hop * 0.35 + raise + inp.lift, inp.z + bz * dist + rz * sh);
+      const open2 = (1 - close) * (1 - close);
+      const ahead2 = Math.min(ahead * open2 + 0.3, ahead) * (1 - he);
+      look.set(
+        inp.x - (bx * 0.4 + Math.sin(inp.yaw) * 0.6) * ahead2 + rx * sh * 0.5,
+        lerp(lerp(LOOK_Y, 0.7, close), 0.66, he) + inp.hop * 0.5,
+        inp.z - (bz * 0.4 + Math.cos(inp.yaw) * 0.6) * ahead2 + rz * sh * 0.5,
+      );
+      heightS = pos.y;
+      if (instant) lookS.copy(look);
+      else lookS.lerp(look, damp(14, dt));
+      wasScripted = true;
+      return;
+    }
+    if (wasScripted) {
+      // back from a scripted shot: carry its aim over so the view does not jump
+      wasScripted = false;
+      if (!instant) {
+        const hx = lookS.x - pos.x;
+        const hz = lookS.z - pos.z;
+        aimS = Math.atan2(hx, hz);
+        pitchS = clamp(Math.atan2(pos.y - lookS.y, Math.hypot(hx, hz)), -0.2, 1.2);
+        heightS = pos.y;
+      }
+    }
+
+    // ---- follow shot ----
+    // Height and tilt are solved together. Open corridor: a shallow look down the corridor over
+    // Pebble's head. Walls close behind him (dead end, the start): the camera cannot back off, so
+    // it comes down towards shoulder height and keeps looking ALONG his heading. The tilt is capped
+    // so the horizon always stays in frame; Pebble's body stays in the lower part of the picture.
+    const halfFov = (camera.fov * DEG) / 2;
+    const cap = Math.min(PITCH_MAX, halfFov - HORIZON_MARGIN);
+    const d = Math.max(MIN_DIST, dist);
+    const bodyY = 0.5 + inp.hop * 0.5;
+    const hop = inp.hop * 0.35;
+    let hc = CAM_HEIGHT + hop + Math.max(wallK * 0.55, peekK * 0.6) * (1 - close);
+    // tilt wanted by the situation: a wall / a trap ahead tips the view down a little
+    let pitch = PITCH_OPEN + Math.max(wallK * 9 * DEG, peekK * 9 * DEG);
+    // tilt needed to keep Pebble in frame from this close
+    const need = Math.atan2(hc - bodyY, d) - halfFov * FRAME_K;
+    if (need > pitch) pitch = need;
+    if (pitch > cap) {
+      pitch = cap;
+      // too steep: come down instead (never below his head)
+      hc = Math.max(1.25 + hop, Math.min(hc, bodyY + d * Math.tan(cap + halfFov * FRAME_K)));
+    }
+    if (instant) {
+      pitchS = pitch;
+      heightS = hc;
+    } else {
+      pitchS += (pitch - pitchS) * damp(7, dt);
+      heightS += (hc - heightS) * damp(7, dt);
+    }
+    const camY = lerp(heightS, HERO_H + hop, he) + inp.lift;
+    pos.set(inp.x + bx * d + rx * sh, camY, inp.z + bz * d + rz * sh);
+    // aim mostly along the mascot's own heading (leads into turns), a little along the camera's
+    const ax = -(bx * 0.4 + Math.sin(inp.yaw) * 0.6);
+    const az = -(bz * 0.4 + Math.cos(inp.yaw) * 0.6);
+    const aim = Math.atan2(ax, az);
+    aimS = instant ? aim : aimS + wrapAngle(aim - aimS) * damp(12, dt);
+    const reach = 6;
+    const lx = pos.x + Math.sin(aimS) * reach * Math.cos(pitchS);
+    const ly = pos.y - Math.sin(pitchS) * reach;
+    const lz = pos.z + Math.cos(aimS) * reach * Math.cos(pitchS);
+    // hero shot: the camera has orbited round to his front and looks straight at him
+    look.set(lerp(lx, inp.x, he), lerp(ly, 0.66 + inp.hop * 0.5, he), lerp(lz, inp.z, he));
+    lookS.copy(look);
   };
 
   const apply = (dt: number, reduced: boolean): void => {
@@ -201,5 +301,6 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     },
     isOverview: () => ovW > 0.01,
     overviewWeight: () => easeInOut(ovW),
+    debug: () => ({ dist, pitch: pitchS, height: heightS }),
   };
 };
