@@ -68,8 +68,8 @@ export const GHOST: Palette = {
   sun: '#e2ecff',
 };
 
-export const FOG_NEAR = 11;
-export const FOG_FAR = 36;
+export const FOG_NEAR = 14;
+export const FOG_FAR = 44;
 /** Direction the sun light comes from (normalised in code). */
 const SUN_DIR = new Vector3(-0.27, 0.925, 0.27).normalize();
 const SUN_INTENSITY = 3.3;
@@ -261,10 +261,10 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
   sun.shadow.normalBias = 0.03;
   sun.shadow.radius = 3;
   const sc = sun.shadow.camera;
-  sc.left = -12;
-  sc.right = 12;
-  sc.top = 12;
-  sc.bottom = -12;
+  sc.left = -14;
+  sc.right = 14;
+  sc.top = 14;
+  sc.bottom = -14;
   sc.near = 1;
   sc.far = 50;
   scene.add(sun);

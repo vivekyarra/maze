@@ -372,3 +372,16 @@ body {
     font-size: 17px;
   }
 }
+
+@media (max-width: 340px) {
+  /* smallest phones: usernames under the medals fit without an ellipsis */
+  .dock {
+    gap: 4px;
+  }
+  .dock .medal .who {
+    font-size: 11.5px;
+  }
+  .dock .medal .who .nm {
+    padding: 2px 7px;
+  }
+}

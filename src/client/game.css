@@ -25,6 +25,8 @@ body {
   height: 100%;
   width: 100%;
   overflow: hidden;
+  /* clip, not just hide: focus / scrollIntoView can never scroll the game off its frame */
+  overflow: clip;
   background: linear-gradient(180deg, #58aeee 0%, #c9e9fb 45%, #6fc246 46%, #3f8f2e 100%);
   isolation: isolate;
 }
@@ -251,26 +253,6 @@ body {
   flex-direction: column;
   align-items: center;
   animation: drop-in 0.55s var(--spring) both;
-}
-.banner-pebble {
-  position: absolute;
-  bottom: calc(100% - 30px);
-  left: 50%;
-  width: clamp(92px, 27cqw, 130px);
-  margin-left: calc(clamp(92px, 27cqw, 130px) / -2);
-  z-index: -1;
-  animation: peek 0.7s var(--spring) 0.25s both;
-}
-.out .banner {
-  margin-top: clamp(74px, 21cqw, 104px);
-}
-.out .banner-pebble {
-  animation: float 3s ease-in-out infinite;
-}
-@keyframes peek {
-  from {
-    transform: translateY(60%);
-  }
 }
 @keyframes float {
   50% {

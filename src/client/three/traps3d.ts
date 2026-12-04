@@ -24,6 +24,7 @@ import {
   RingGeometry,
   ShaderMaterial,
   SphereGeometry,
+  Texture,
   TorusGeometry,
   TubeGeometry,
   Vector2,
@@ -33,11 +34,11 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { RunnerTrap } from '../../shared/maze/types';
 import type { TrapType } from '../../shared/rules';
 import type { Grid } from '../engine/grid';
-import { CELL, WALL_T, clamp, damp, easeOutBack, makeRng, smoothstep } from './constants';
+import { CELL, PROP_K, WALL_T, clamp, damp, easeOutBack, makeRng, smoothstep } from './constants';
 import type { Particles } from './particles';
 import { createTrapSticker, unitsPerPixel, type CanvasSprite } from './sprites';
 import { PIT_R } from './maze3d';
-import { pitLipTexture, pitWallTexture, radialTexture } from './textures';
+import { grassSet, pitLipTexture, pitWallTexture, radialTexture } from './textures';
 
 export type TrapsView = {
   group: Group;
@@ -78,6 +79,8 @@ type Assets = {
   stoneMat: Material;
   cap: BufferGeometry;
   capMat: Material;
+  /** turf texture clones owned by the cap (their images are shared and must not be disposed) */
+  capMaps: Texture[];
   scorch: BufferGeometry;
   scorchMat: Material;
   fireGlowMat: Material;
@@ -263,7 +266,7 @@ const buildAssets = (): Assets => {
     }),
   );
   // hole
-  const pit = keep(new CircleGeometry(0.74, 36));
+  const pit = keep(new CircleGeometry(0.74 * PROP_K, 36));
   pit.rotateX(-Math.PI / 2);
   const pitTex = radialTexture(
     [
@@ -278,7 +281,7 @@ const buildAssets = (): Assets => {
   const pitMat = keepM(
     new MeshBasicMaterial({ map: pitTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }),
   );
-  const rim = keep(new TorusGeometry(0.66, 0.045, 5, 36));
+  const rim = keep(new TorusGeometry(0.66 * PROP_K, 0.045, 5, 36));
   rim.rotateX(-Math.PI / 2);
   rim.scale(1, 0.45, 1);
   const rimMat = keepM(new MeshStandardMaterial({ color: '#6b5238', roughness: 1, flatShading: true }));
@@ -336,12 +339,22 @@ const buildAssets = (): Assets => {
   const stoneMat = keepM(new MeshStandardMaterial({ color: '#9a948a', roughness: 0.9 }));
   const cap = keep(new CircleGeometry(PIT_R + 0.03, 32));
   cap.rotateX(-Math.PI / 2);
-  const capMat = keepM(new MeshLambertMaterial({ color: '#4f7d2e' }));
+  // same turf as the floor (shared images, own repeat: one texture tile per maze cell)
+  const turf = grassSet();
+  const capRep = (2 * (PIT_R + 0.03)) / CELL;
+  const capMaps = [turf.map.clone(), turf.normalMap.clone()];
+  for (const m of capMaps) {
+    m.repeat.set(capRep, capRep);
+    m.offset.set(0.5 - capRep / 2, 0.5 - capRep / 2);
+  }
+  const capMat = keepM(
+    new MeshStandardMaterial({ map: capMaps[0] ?? null, normalMap: capMaps[1] ?? null, roughness: 0.95, metalness: 0 }),
+  );
   const crumbParts: BufferGeometry[] = [];
   const rnd = makeRng(5);
   for (let i = 0; i < 9; i++) {
     const ang = (i / 9) * Math.PI * 2 + rnd() * 0.4;
-    const r = 0.7 + rnd() * 0.1;
+    const r = (0.7 + rnd() * 0.1) * PROP_K;
     const g = new SphereGeometry(0.035 + rnd() * 0.03, 5, 3);
     g.scale(1.3, 0.55, 1);
     g.translate(Math.cos(ang) * r, 0.01, Math.sin(ang) * r);
@@ -405,7 +418,7 @@ const buildAssets = (): Assets => {
       const grip = Math.sin(ang); // no twist where the vine enters the ground
       const w = Math.sin(t * Math.PI * st.turns + st.phase) * st.twist * grip;
       const w2 = Math.cos(t * Math.PI * st.turns + st.phase) * st.twist * grip;
-      pts.push(new Vector3(-Math.cos(ang) * (span - 0.05) * (1 + w * 0.3), Math.sin(ang) * st.apex + w * 0.8 - 0.04, st.z * grip + w2 * 1.2));
+      pts.push(new Vector3(-Math.cos(ang) * (span - 0.05) * (1 + w * 0.3), Math.sin(ang) * st.apex * PROP_K + w * 0.8 - 0.04, st.z * grip + w2 * 1.2));
     }
     const curve = new CatmullRomCurve3(pts);
     // thick at the roots, thinner over the crown
@@ -438,7 +451,7 @@ const buildAssets = (): Assets => {
   for (let i = 0; i < 9; i++) {
     const t = 0.2 + (i / 8) * 0.6;
     const ang = Math.PI * t;
-    const top = new Vector3(-Math.cos(ang) * (span - 0.1), Math.sin(ang) * 1.1 - 0.06, (trnd() - 0.5) * 0.3);
+    const top = new Vector3(-Math.cos(ang) * (span - 0.1), Math.sin(ang) * 1.1 * PROP_K - 0.06, (trnd() - 0.5) * 0.3);
     const len = 0.14 + Math.sin(ang) * 0.16 + trnd() * 0.06;
     const curve = new CatmullRomCurve3([
       top.clone(),
@@ -505,7 +518,7 @@ const buildAssets = (): Assets => {
       toneMapped: false,
     }),
   );
-  const windowGeo = keep(new CircleGeometry(0.95, 32));
+  const windowGeo = keep(new CircleGeometry(0.95 * PROP_K, 32));
   windowGeo.rotateX(-Math.PI / 2);
   return {
     geos,
@@ -531,6 +544,7 @@ const buildAssets = (): Assets => {
     stoneMat,
     cap,
     capMat,
+    capMaps,
     scorch,
     scorchMat,
     fireGlowMat,
@@ -559,7 +573,8 @@ const FIRE_K = (CELL - WALL_T) / 1.94;
 
 type Flame = { mesh: Mesh; base: number; phase: number; speed: number };
 
-type Built = { obj: Group; flames: Flame[] };
+/** `fade`: this trap's own copies of its materials, faded out while the camera is inside it (thorns). */
+type Built = { obj: Group; flames: Flame[]; fade: Material[] };
 
 const FLAME_LAYOUT: readonly (readonly [number, number, number])[] = [
   [0, 0, 1.25],
@@ -584,6 +599,7 @@ const SHEETS: readonly (readonly [number, number, number, number, number])[] = [
 const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: boolean): Built => {
   const obj = new Group();
   const flames: Flame[] = [];
+  const fade: Material[] = [];
   const rnd = makeRng(seed);
   const add = (geo: BufferGeometry, mat: Material): Mesh => {
     if (holo) {
@@ -654,11 +670,19 @@ const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: 
       if (!holo) add(A.crumbs, A.crumbMat);
     }
   } else {
-    const vm = add(A.vine, A.vineMat);
-    const tm = add(A.thorns, A.thornMat);
+    // own material copies (same shader programs): the bramble arches over the corridor, so the
+    // follow camera passes through it just after Pebble does — it fades out instead of filling the view
+    const own = (m: Material): Material => {
+      if (holo) return m;
+      const c = m.clone();
+      fade.push(c);
+      return c;
+    };
+    const vm = add(A.vine, own(A.vineMat));
+    const tm = add(A.thorns, own(A.thornMat));
     vm.castShadow = !holo;
     tm.castShadow = !holo;
-    if (!holo) add(A.leaves, A.leafMat);
+    if (!holo) add(A.leaves, own(A.leafMat));
   }
   if (cut && type !== 'hole' && !holo) {
     // turf cap over the cut so a revealed non-hole does not float over a pit
@@ -666,7 +690,20 @@ const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: 
     c.position.y = 0.004;
     obj.add(c);
   }
-  return { obj, flames };
+  return { obj, flames, fade };
+};
+
+/** Opacity for a trap's fade materials (1 = solid; below 1 they go transparent and stop writing depth). */
+const setFade = (b: Built, a: number): void => {
+  const on = a < 0.999;
+  for (const m of b.fade) {
+    if (m.transparent !== on) {
+      m.transparent = on;
+      m.depthWrite = !on;
+      m.needsUpdate = true;
+    }
+    m.opacity = a;
+  }
 };
 
 type TrapEntry = {
@@ -751,6 +788,19 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       const near = camPos.distanceTo(e.root.position) < 14;
       e.root.visible = camPos.distanceTo(e.root.position) < 40;
       if (!near) continue;
+      // a bramble right in front of the lens (Pebble has just gone through, the camera trails
+      // behind him) melts away so it never fills the screen
+      const dx = camPos.x - e.root.position.x;
+      const dz = camPos.z - e.root.position.z;
+      const turned = Math.abs(Math.sin(e.root.rotation.y)) > 0.5;
+      const along = Math.abs(turned ? dx : dz);
+      const across = Math.abs(turned ? dz : dx);
+      const clear = across < CELL / 2 ? smoothstep(0.55, 2.1, along) : 1;
+      for (const b of [e.looks, e.reveal]) {
+        if (!b || b.fade.length === 0) continue;
+        setFade(b, clear);
+        b.obj.visible = clear > 0.02 && (b !== e.looks || b.obj.scale.x > 0.01);
+      }
       animateFlames(e.looks.flames, time);
       if (e.reveal) animateFlames(e.reveal.flames, time);
       if (e.xray) animateFlames(e.xray.flames, time);
@@ -813,7 +863,9 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
   };
 
   const removeBuilt = (b: Built | null, parent: Object3D): void => {
-    if (b) parent.remove(b.obj);
+    if (!b) return;
+    parent.remove(b.obj);
+    for (const m of b.fade) m.dispose();
   };
 
   const reveal = (trapId: number, trueType: TrapType): void => {
@@ -842,7 +894,7 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
   };
 
   const clearReveal = (e: TrapEntry): void => {
-    if (e.reveal && e.reveal !== e.looks) e.root.remove(e.reveal.obj);
+    removeBuilt(e.reveal !== e.looks ? e.reveal : null, e.root);
     e.reveal = null;
     e.revealIsFire = false;
     e.looks.obj.visible = true;
@@ -897,6 +949,8 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       for (const e of entries.values()) {
         e.label?.dispose();
         e.xrayLabel?.dispose();
+        for (const m of e.looks.fade) m.dispose();
+        if (e.reveal && e.reveal !== e.looks) for (const m of e.reveal.fade) m.dispose();
       }
       for (const g of A.geos) g.dispose();
       for (const m of A.mats) {
@@ -904,6 +958,7 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
         m.dispose();
       }
       windowTex.dispose();
+      for (const m of A.capMaps) m.dispose();
       windowMat.dispose();
     },
   };

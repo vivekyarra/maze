@@ -3,7 +3,6 @@ import type { InitResponse } from '../../shared/api';
 import { h, ico, iconBtn, setIcon } from './dom';
 import { formatMs, heartsEl } from './format';
 import { openOverlay, type Overlay } from './overlay';
-import { pebbleSvg } from './pebble';
 
 export type ReadyActions = {
   onStart: (e: MouseEvent) => void;
@@ -26,8 +25,7 @@ export const showReady = (host: HTMLElement, d: InitResponse, a: ReadyActions): 
     : iconBtn('play', 'Play', 'rb xl primary pulse cta start', (e) => a.onStart(e));
 
   const banner = h('div', { class: 'banner' }, [
-    // the real 3D Pebble waves from the maze behind this card; only the ghost needs a stand-in
-    out ? h('span', { class: 'banner-pebble', svg: pebbleSvg('ghost') }) : null,
+    // the real 3D Pebble waves from the maze behind this card (as his ghost once the lives are gone)
     h('span', { class: 'banner-name', text: d.maze.name }),
     h('span', { class: 'banner-date', text: d.dateLabel }),
   ]);
