@@ -43,8 +43,13 @@ import { createCanvas, floorAoTexture, grassSet, isSharedTexture, ivyTexture, ra
 
 export type Maze3D = {
   group: Group;
-  /** flare 0..1 brightens the exit arch (escape celebration). */
-  update: (time: number, flare: number) => void;
+  /**
+   * flare 0..1 brightens the exit arch (escape celebration). (camX, camZ) drives the grass level of
+   * detail; grass further than `far` (the fog end) is not drawn at all.
+   */
+  update: (time: number, flare: number, camX: number, camZ: number, far: number) => void;
+  /** Adaptive quality: fraction of grass clumps drawn (0..1) and wall weathering detail (0 | 1). */
+  setDetail: (grass: number, wallDetail: number) => void;
   exitWorld: () => { x: number; z: number };
   dispose: () => void;
 };
@@ -202,8 +207,9 @@ float wNoise(vec2 p) {
  * stained concrete): big blotchy tone shifts, dark rain streaks bleeding down from the crown,
  * a damp dark band at the foot and moss creeping up from the grass and out of the joints.
  */
-const addWeathering = (m: MeshStandardMaterial): void => {
+const addWeathering = (m: MeshStandardMaterial, detail: { value: number }): void => {
   m.onBeforeCompile = (p: WebGLProgramParametersWithUniforms) => {
+    p.uniforms['uWallDetail'] = detail;
     p.vertexShader = p.vertexShader
       .replace('void main() {', 'varying vec3 vWPos;\nvoid main() {')
       .replace(
@@ -213,18 +219,22 @@ const addWeathering = (m: MeshStandardMaterial): void => {
           '#else\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#endif',
       );
     p.fragmentShader = p.fragmentShader
-      .replace('void main() {', `varying vec3 vWPos;\n${NOISE_GLSL}\nvoid main() {`)
+      .replace('void main() {', `varying vec3 vWPos;\nuniform float uWallDetail;\n${NOISE_GLSL}\nvoid main() {`)
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
         {
           float along = vWPos.x + vWPos.z;
           float h = vWPos.y;
-          // four noise taps in total (walls fill most of the screen on a phone)
+          // four noise taps at full detail, two on slow GPUs (walls fill most of the screen on a phone)
           float blotch = wNoise(vec2(along * 0.42, h * 0.35));
           float fine = wNoise(vec2(along * 5.5, h * 0.24 + 3.0));
-          float grit = wNoise(vec2(along * 13.0 + 4.0, h * 0.7));
-          float mossN = wNoise(vec2(along * 1.7 + 20.0, h * 1.1));
+          float grit = fine;
+          float mossN = blotch;
+          if (uWallDetail > 0.5) {
+            grit = wNoise(vec2(along * 13.0 + 4.0, h * 0.7));
+            mossN = wNoise(vec2(along * 1.7 + 20.0, h * 1.1));
+          }
           diffuseColor.rgb *= mix(0.74, 1.12, blotch * 0.7 + grit * 0.3);
           // rain streaks: thin columns of noise stretched vertically, strongest under the crown
           float crown = smoothstep(1.2, 4.5, h);
@@ -287,6 +297,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   const rnd = makeRng(hashString(maze.id) ^ 0x9e3779b9);
   const trapAt = new Map(maze.traps.map((t) => [t.y * n + t.x, t]));
   const wind = { value: 0 };
+  const wallDetail = { value: 1 };
   const keepG = <T extends BufferGeometry>(g: T): T => {
     geos.push(g);
     return g;
@@ -325,7 +336,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
         metalness: 0,
       }),
     );
-    addWeathering(wm);
+    addWeathering(wm, wallDetail);
     return wm;
   });
   const buckets: Seg[][] = [[], []];
@@ -425,51 +436,82 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   const outerMat = keepM(new MeshLambertMaterial({ color: '#4f7a30' }));
   group.add(new Mesh(outerGeo, outerMat));
 
-  // ---------- dense grass blades, one instanced mesh per row (frustum culling) ----------
+  // ---------- dense grass blades: one instanced mesh per block of cells (frustum culling + LOD) ----------
+  // Instances are shuffled inside a block, so drawing only the first k of them thins the grass
+  // evenly: far blocks and slow devices draw fewer clumps (the turf texture carries the rest).
   const clumpGeo = keepG(grassClumpGeometry(16, 31));
   const grassMat = keepM(new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }));
   addWind(grassMat, wind, 0.5, 'grass-wind', 1);
   const half = CELL / 2 - WALL_T / 2;
   const tint = new Color();
-  const PER_CELL = 74;
-  for (let y = 0; y < n; y++) {
-    const spots: { x: number; z: number; s: number; yaw: number; c: number }[] = [];
-    for (let x = 0; x < n; x++) {
-      const trap = trapAt.get(y * n + x);
-      const clearR = trap && trap.looks !== 'thorns' ? PIT_R + 0.12 : 0;
-      for (let k = 0; k < PER_CELL; k++) {
-        const u = (rnd() - 0.5) * CELL;
-        const v = (rnd() - 0.5) * CELL;
-        const inCore = Math.abs(u) < half && Math.abs(v) < half;
-        const inArm =
-          (Math.abs(u) < half && ((v < 0 && grid.open(x, y, 0)) || (v > 0 && grid.open(x, y, 2)))) ||
-          (Math.abs(v) < half && ((u < 0 && grid.open(x, y, 3)) || (u > 0 && grid.open(x, y, 1))));
-        if (!inCore && !inArm) continue;
-        if (clearR > 0 && Math.hypot(u, v) < clearR) continue;
-        const edge = Math.max(Math.abs(u), Math.abs(v)) / half;
-        spots.push({
-          x: x * CELL + u,
-          z: y * CELL + v,
-          s: 0.75 + rnd() * 0.5 + (edge > 0.8 ? 0.35 : 0),
-          yaw: rnd() * 6.28,
-          c: rnd(),
-        });
+  const PER_CELL = 62;
+  const BLOCK = 3;
+  type Spot = { x: number; z: number; s: number; yaw: number; c: number };
+  type GrassChunk = { mesh: InstancedMesh; total: number; cx: number; cz: number; r: number };
+  const grassChunks: GrassChunk[] = [];
+  for (let by = 0; by < n; by += BLOCK) {
+    for (let bx = 0; bx < n; bx += BLOCK) {
+      const spots: Spot[] = [];
+      const x1 = Math.min(n, bx + BLOCK);
+      const y1 = Math.min(n, by + BLOCK);
+      for (let y = by; y < y1; y++) {
+        for (let x = bx; x < x1; x++) {
+          const trap = trapAt.get(y * n + x);
+          const clearR = trap && trap.looks !== 'thorns' ? PIT_R + 0.12 : 0;
+          for (let k = 0; k < PER_CELL; k++) {
+            const u = (rnd() - 0.5) * CELL;
+            const v = (rnd() - 0.5) * CELL;
+            const inCore = Math.abs(u) < half && Math.abs(v) < half;
+            const inArm =
+              (Math.abs(u) < half && ((v < 0 && grid.open(x, y, 0)) || (v > 0 && grid.open(x, y, 2)))) ||
+              (Math.abs(v) < half && ((u < 0 && grid.open(x, y, 3)) || (u > 0 && grid.open(x, y, 1))));
+            if (!inCore && !inArm) continue;
+            if (clearR > 0 && Math.hypot(u, v) < clearR) continue;
+            const edge = Math.max(Math.abs(u), Math.abs(v)) / half;
+            spots.push({
+              x: x * CELL + u,
+              z: y * CELL + v,
+              s: 0.75 + rnd() * 0.5 + (edge > 0.8 ? 0.35 : 0),
+              yaw: rnd() * 6.28,
+              c: rnd(),
+            });
+          }
+        }
       }
+      if (spots.length === 0) continue;
+      for (let i = spots.length - 1; i > 0; i--) {
+        const j = Math.floor(rnd() * (i + 1));
+        const a = spots[i];
+        const b = spots[j];
+        if (a && b) {
+          spots[i] = b;
+          spots[j] = a;
+        }
+      }
+      const mesh = new InstancedMesh(clumpGeo, grassMat, spots.length);
+      spots.forEach((p, i) => {
+        setInstance(mesh, i, p.x, 0, p.z, p.yaw, p.s, p.s * (0.8 + p.c * 0.5), p.s);
+        const patch = 0.5 + 0.5 * Math.sin(p.x * 0.9 + Math.cos(p.z * 0.7) * 2);
+        tint.setHSL(0.24 + p.c * 0.04 - patch * 0.02, 0.45, 0.78 + patch * 0.25);
+        mesh.setColorAt(i, tint);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      const w = (x1 - bx) * CELL;
+      const d = (y1 - by) * CELL;
+      grassChunks.push({
+        mesh,
+        total: spots.length,
+        cx: (bx - 0.5) * CELL + w / 2,
+        cz: (by - 0.5) * CELL + d / 2,
+        r: Math.hypot(w, d) / 2,
+      });
     }
-    if (spots.length === 0) continue;
-    const mesh = new InstancedMesh(clumpGeo, grassMat, spots.length);
-    spots.forEach((p, i) => {
-      setInstance(mesh, i, p.x, 0, p.z, p.yaw, p.s, p.s * (0.8 + p.c * 0.5), p.s);
-      const patch = 0.5 + 0.5 * Math.sin(p.x * 0.9 + Math.cos(p.z * 0.7) * 2);
-      tint.setHSL(0.24 + p.c * 0.04 - patch * 0.02, 0.45, 0.78 + patch * 0.25);
-      mesh.setColorAt(i, tint);
-    });
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    mesh.receiveShadow = true;
-    group.add(mesh);
   }
+  let grassDensity = 1;
 
   // wildflowers & weeds at wall bases
   const flowers: { x: number; z: number; s: number }[] = [];
@@ -712,22 +754,49 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   placeOnWall(entGroup, maze.start.x, maze.start.y, entDir, 0.03);
   group.add(entGroup);
 
-  const update = (time: number, flare: number): void => {
+  // the maze is static: compose every matrix once, never again
+  group.traverse((o) => {
+    o.updateMatrix();
+    o.matrixAutoUpdate = false;
+  });
+  let lastFlare = 0;
+
+  const update = (time: number, flare: number, camX: number, camZ: number, far: number): void => {
     wind.value = time;
+    for (let i = 0; i < grassChunks.length; i++) {
+      const c = grassChunks[i];
+      if (!c) continue;
+      // distance from the camera to the nearest edge of the block
+      const d = Math.max(0, Math.hypot(c.cx - camX, c.cz - camZ) - c.r);
+      const show = d < far;
+      c.mesh.visible = show;
+      if (!show) continue;
+      const t = Math.min(1, Math.max(0, (d - 8) / 20));
+      const lod = 1 - 0.6 * t * t * (3 - 2 * t);
+      c.mesh.count = Math.max(1, Math.min(c.total, Math.ceil(c.total * grassDensity * lod)));
+    }
     const p = 0.85 + Math.sin(time * 2.2) * 0.15;
     haloMat.opacity = Math.min(1, p + flare);
     rayMat.opacity = Math.min(1, 0.22 + Math.sin(time * 1.7) * 0.05 + flare * 0.22);
-    ray.scale.set(1 + flare * 0.3, 1 + flare * 0.2, 1);
-    floorGlow.scale.setScalar(1 + flare * 0.6);
+    if (flare !== lastFlare) {
+      // the only maze objects that ever move: everything else keeps a frozen matrix
+      lastFlare = flare;
+      ray.scale.set(1 + flare * 0.3, 1 + flare * 0.2, 1);
+      floorGlow.scale.setScalar(1 + flare * 0.6);
+      beam.scale.set(1 + flare * 0.5, 1, 1 + flare * 0.5);
+      ray.updateMatrix();
+      floorGlow.updateMatrix();
+      beam.updateMatrix();
+    }
     beamMat.opacity = Math.min(1, 0.32 + Math.sin(time * 1.3) * 0.08 + flare * 0.25);
-    beam.scale.set(1 + flare * 0.5, 1, 1 + flare * 0.5);
     portalMat.color.setScalar(0.9 + Math.sin(time * 3) * 0.06 + flare * 0.3);
   };
 
-  const exitWorld = (): { x: number; z: number } => ({
+  const exitPoint = {
     x: maze.exit.x * CELL + dirX(maze.exitDir) * (CELL / 2 - WALL_T / 2 - 0.2),
     z: maze.exit.y * CELL + dirZ(maze.exitDir) * (CELL / 2 - WALL_T / 2 - 0.2),
-  });
+  };
+  const exitWorld = (): { x: number; z: number } => exitPoint;
 
   const dispose = (): void => {
     for (const g of geos) g.dispose();
@@ -738,5 +807,10 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
     });
   };
 
-  return { group, update, exitWorld, dispose };
+  const setDetail = (grass: number, detail: number): void => {
+    grassDensity = Math.min(1, Math.max(0.1, grass));
+    wallDetail.value = detail > 0.5 ? 1 : 0;
+  };
+
+  return { group, update, setDetail, exitWorld, dispose };
 };

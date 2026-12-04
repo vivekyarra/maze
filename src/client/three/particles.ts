@@ -98,9 +98,20 @@ export const createParticles = (capacity: number, additive: boolean): Particles 
   const points = new Points(geo, mat);
   points.frustumCulled = false;
   points.renderOrder = 5;
+  points.visible = false;
   let cursor = 0;
   let count = 0;
-  const c = new Color();
+  let dirty = false;
+  // parsed colours, keyed by the CSS string (a handful of fixed palettes: no parsing per particle)
+  const parsed = new Map<string, Color>();
+  const colorOf = (css: string): Color => {
+    let c = parsed.get(css);
+    if (!c) {
+      c = new Color(css);
+      parsed.set(css, c);
+    }
+    return c;
+  };
 
   const emit = (p: ParticleSpec): void => {
     // find a dead slot, else overwrite the oldest-ish (round robin)
@@ -127,13 +138,17 @@ export const createParticles = (capacity: number, additive: boolean): Particles 
     grav[i] = p.gravity ?? 0;
     drag[i] = p.drag ?? 0;
     grow[i] = p.grow ?? 1;
-    c.set(p.color);
+    const c = colorOf(p.color);
+    dirty = true;
     col[i * 3] = c.r;
     col[i * 3 + 1] = c.g;
     col[i * 3 + 2] = c.b;
   };
 
   const update = (dt: number): void => {
+    // nothing alive and nothing new: skip the loop and the four buffer uploads
+    if (count === 0 && !dirty) return;
+    dirty = false;
     count = 0;
     for (let i = 0; i < capacity; i++) {
       const l = life[i] ?? 0;
@@ -158,6 +173,7 @@ export const createParticles = (capacity: number, additive: boolean): Particles 
       alpha[i] = (baseAlpha[i] ?? 1) * fade;
       size[i] = (baseSize[i] ?? 0) * (1 + ((grow[i] ?? 1) - 1) * t);
     }
+    points.visible = count > 0;
     posAttr.needsUpdate = true;
     colAttr.needsUpdate = true;
     sizeAttr.needsUpdate = true;
@@ -168,6 +184,9 @@ export const createParticles = (capacity: number, additive: boolean): Particles 
     life.fill(0);
     alpha.fill(0);
     size.fill(0);
+    count = 0;
+    dirty = false;
+    points.visible = false;
     alphaAttr.needsUpdate = true;
     sizeAttr.needsUpdate = true;
   };

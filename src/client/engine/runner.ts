@@ -62,6 +62,10 @@ export type Runner = {
   failTrap: (trapId: number) => void;
   /** Visual position in cell units + facing yaw (radians, forward = -Z at 0). */
   visual: () => { x: number; y: number; tx: number; ty: number };
+  /**
+   * NOTE: `visual`, `takeSnap`, `action` and `nextTrapAhead` return shared scratch objects that the
+   * next call overwrites (they are polled every frame: no garbage). Read them at once, never keep them.
+   */
   /** Consume the accumulated snap offset (cell units) the renderer should smooth out. */
   takeSnap: () => { x: number; y: number };
   speed: () => number;
@@ -147,7 +151,12 @@ export const createRunner = (
     return 0;
   };
 
-  const visualRaw = (): { x: number; y: number; tx: number; ty: number } => {
+  type Vis = { x: number; y: number; tx: number; ty: number };
+  const visOut: Vis = { x: 0, y: 0, tx: 0, ty: 0 };
+  const snapOut = { x: 0, y: 0 };
+  const actOut: { kind: ActionKind | 'none'; u: number } = { kind: 'none', u: 0 };
+  const aheadOut = { id: 0, dist: 0 };
+  const visualRaw = (out: Vis = { x: 0, y: 0, tx: 0, ty: 0 }): Vis => {
     if (lock && lock.x === cx && lock.y === cy) {
       let u = -1;
       if (dir === lock.from && t < 0 && -t <= lock.r + 1e-6) u = (t + lock.r) / (2 * lock.r);
@@ -160,14 +169,18 @@ export const createRunner = (
         const a = (1 - u) * (1 - u);
         const b = 2 * u * (1 - u);
         const c = u * u;
-        const x = a * p0x + b * cx + c * p2x;
-        const y = a * p0y + b * cy + c * p2y;
-        const tx = 2 * (1 - u) * (cx - p0x) + 2 * u * (p2x - cx);
-        const ty = 2 * (1 - u) * (cy - p0y) + 2 * u * (p2y - cy);
-        return { x, y, tx, ty };
+        out.x = a * p0x + b * cx + c * p2x;
+        out.y = a * p0y + b * cy + c * p2y;
+        out.tx = 2 * (1 - u) * (cx - p0x) + 2 * u * (p2x - cx);
+        out.ty = 2 * (1 - u) * (cy - p0y) + 2 * u * (p2y - cy);
+        return out;
       }
     }
-    return { x: cx + dx(dir) * t, y: cy + dy(dir) * t, tx: dx(dir), ty: dy(dir) };
+    out.x = cx + dx(dir) * t;
+    out.y = cy + dy(dir) * t;
+    out.tx = dx(dir);
+    out.ty = dy(dir);
+    return out;
   };
 
   const addSnap = (before: { x: number; y: number }): void => {
@@ -231,7 +244,11 @@ export const createRunner = (
       y += dy(d);
       t0 = -0.5;
       const tr = trapAt(x, y);
-      if (tr) return { id: tr.id, dist: acc };
+      if (tr) {
+        aheadOut.id = tr.id;
+        aheadOut.dist = acc;
+        return aheadOut;
+      }
     }
     return null;
   };
@@ -574,16 +591,21 @@ export const createRunner = (
     failTrap: (id) => {
       if (trap && trap.id === id) trap.failed = true;
     },
-    visual: visualRaw,
+    visual: () => visualRaw(visOut),
     takeSnap: () => {
-      const s = { x: snap.x, y: snap.y };
+      snapOut.x = snap.x;
+      snapOut.y = snap.y;
       snap.x = 0;
       snap.y = 0;
-      return s;
+      return snapOut;
     },
     speed: () => spd,
     runFrac: () => (spd > WALK_SPEED ? Math.min(1, (spd - WALK_SPEED) / (RUN_SPEED - WALK_SPEED)) : lastRun * 0),
-    action: () => ({ kind: act ? act.kind : 'none', u: actionU() }),
+    action: () => {
+      actOut.kind = act ? act.kind : 'none';
+      actOut.u = actionU();
+      return actOut;
+    },
     waiting: () => holdAtCenter,
     nextTrapAhead,
     nextDecisionAhead,

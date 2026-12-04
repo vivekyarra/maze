@@ -2,6 +2,7 @@
 // Shadows: PCF (soft radius) on a 1024 map with a tight frustum that follows the player.
 // Post: RenderPass -> UnrealBloom (half res) -> OutputPass (ACES tone map + sRGB)
 //       -> colour grade (lift/gamma/gain, split-tone, saturation, vignette, grain) -> FXAA.
+//       (tone map + sRGB + grade are one full-screen pass.)
 // Quality is adaptive: tier 2 = full, 1 = no bloom, 0 = no post + lower pixel ratio.
 import {
   NeutralToneMapping,
@@ -11,11 +12,13 @@ import {
   Fog,
   HalfFloatType,
   HemisphereLight,
+  LessEqualDepth,
   Mesh,
   PCFShadowMap,
   PerspectiveCamera,
   PMREMGenerator,
   PointLight,
+  RawShaderMaterial,
   Scene,
   ShaderMaterial,
   SphereGeometry,
@@ -29,7 +32,6 @@ import {
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { FXAAPass } from 'three/examples/jsm/postprocessing/FXAAPass.js';
 import { lerp } from './constants';
@@ -68,8 +70,8 @@ export const GHOST: Palette = {
   sun: '#e2ecff',
 };
 
-export const FOG_NEAR = 14;
-export const FOG_FAR = 44;
+export const FOG_NEAR = 12.5;
+export const FOG_FAR = 40;
 /** Direction the sun light comes from (normalised in code). */
 const SUN_DIR = new Vector3(-0.27, 0.925, 0.27).normalize();
 const SUN_INTENSITY = 3.3;
@@ -89,12 +91,20 @@ export type SceneKit = {
   setTint: (t: number) => void;
   setFogRange: (near: number, far: number) => void;
   /** Keep the tight shadow frustum centred on the player. */
-  followShadow: (x: number, z: number) => void;
+  followShadow: (x: number, z: number, casterMoved?: boolean) => void;
   setSize: (w: number, h: number, pixelRatio: number) => void;
   /** 2 = bloom + FXAA + grade, 1 = FXAA + grade, 0 = direct render. */
   setQuality: (q: number) => void;
   quality: () => number;
+  /** Sun shadow map edge in texels (re-allocated on change). */
+  setShadowMapSize: (size: number) => void;
   render: () => void;
+  /**
+   * Compile every material of the scene for the target it will really be drawn into, without
+   * blocking where the browser can compile in parallel. (Compiling for the canvas while the frame
+   * goes through the post stack builds every program twice, the used half synchronously.)
+   */
+  compileAsync: () => Promise<void>;
   dispose: () => void;
 };
 
@@ -146,53 +156,69 @@ void main() {
 
 const NO_TEX: Texture | null = null;
 
-/** Display-space colour grade + vignette + grain. */
-const GradeShader = {
-  name: 'GradeShader',
-  uniforms: {
-    tDiffuse: { value: NO_TEX },
-    uTime: { value: 0 },
-    uLift: { value: new Vector3(0.01, 0.012, 0.022) },
-    uGamma: { value: new Vector3(1.0, 1.0, 1.0) },
-    uGain: { value: new Vector3(1.02, 1.0, 0.97) },
-    uSat: { value: 1.06 },
-    uVignette: { value: 0.3 },
-    uGrain: { value: 0.02 },
-    uShadowTint: { value: new Vector3(-0.012, 0.0, 0.02) },
-    uHighTint: { value: new Vector3(0.018, 0.01, -0.01) },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float uTime;
-    uniform vec3 uLift;
-    uniform vec3 uGamma;
-    uniform vec3 uGain;
-    uniform float uSat;
-    uniform float uVignette;
-    uniform float uGrain;
-    uniform vec3 uShadowTint;
-    uniform vec3 uHighTint;
-    varying vec2 vUv;
-    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-    void main() {
-      vec4 tex = texture2D(tDiffuse, vUv);
-      vec3 c = tex.rgb;
-      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      c += uShadowTint * (1.0 - smoothstep(0.0, 0.5, l)) + uHighTint * smoothstep(0.45, 1.0, l);
-      c = uGain * (c + uLift * (1.0 - c));
-      c = pow(max(c, 0.0), 1.0 / uGamma);
-      float l2 = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      c = mix(vec3(l2), c, uSat);
-      vec2 q = vUv - 0.5;
-      float v = 1.0 - dot(q, q) * uVignette * 2.2;
-      c *= v;
-      c += (hash(vUv * 731.0 + uTime) - 0.5) * uGrain;
-      gl_FragColor = vec4(clamp(c, 0.0, 1.0), tex.a);
-    }`,
-};
+/**
+ * The final display pass: tone map + sRGB encode (exactly what three's OutputPass does) and then the
+ * display-space colour grade, vignette and grain, in ONE full-screen pass instead of two.
+ */
+const makeFinalMaterial = (): RawShaderMaterial =>
+  new RawShaderMaterial({
+    name: 'TrustMeFinal',
+    defines: { NEUTRAL_TONE_MAPPING: '', SRGB_TRANSFER: '' },
+    uniforms: {
+      tDiffuse: { value: NO_TEX },
+      toneMappingExposure: { value: 1 },
+      uTime: { value: 0 },
+      uLift: { value: new Vector3(0.01, 0.012, 0.022) },
+      uGamma: { value: new Vector3(1.0, 1.0, 1.0) },
+      uGain: { value: new Vector3(1.02, 1.0, 0.97) },
+      uSat: { value: 1.06 },
+      uVignette: { value: 0.3 },
+      uGrain: { value: 0.02 },
+      uShadowTint: { value: new Vector3(-0.012, 0.0, 0.02) },
+      uHighTint: { value: new Vector3(0.018, 0.01, -0.01) },
+    },
+    vertexShader: /* glsl */ `
+      precision highp float;
+      uniform mat4 modelViewMatrix;
+      uniform mat4 projectionMatrix;
+      attribute vec3 position;
+      attribute vec2 uv;
+      varying vec2 vUv;
+      void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */ `
+      precision highp float;
+      uniform sampler2D tDiffuse;
+      #include <tonemapping_pars_fragment>
+      #include <colorspace_pars_fragment>
+      uniform float uTime;
+      uniform vec3 uLift;
+      uniform vec3 uGamma;
+      uniform vec3 uGain;
+      uniform float uSat;
+      uniform float uVignette;
+      uniform float uGrain;
+      uniform vec3 uShadowTint;
+      uniform vec3 uHighTint;
+      varying vec2 vUv;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+      void main() {
+        vec4 tex = texture2D(tDiffuse, vUv);
+        tex.rgb = NeutralToneMapping(tex.rgb);
+        tex = sRGBTransferOETF(tex);
+        vec3 c = tex.rgb;
+        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        c += uShadowTint * (1.0 - smoothstep(0.0, 0.5, l)) + uHighTint * smoothstep(0.45, 1.0, l);
+        c = uGain * (c + uLift * (1.0 - c));
+        c = pow(max(c, 0.0), 1.0 / uGamma);
+        float l2 = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        c = mix(vec3(l2), c, uSat);
+        vec2 q = vUv - 0.5;
+        float v = 1.0 - dot(q, q) * uVignette * 2.2;
+        c *= v;
+        c += (hash(vUv * 731.0 + uTime) - 0.5) * uGrain;
+        gl_FragColor = vec4(clamp(c, 0.0, 1.0), tex.a);
+      }`,
+  });
 
 export const createSceneKit = (container: HTMLElement): SceneKit => {
   const renderer = new WebGLRenderer({ antialias: false, powerPreference: 'high-performance', alpha: false, stencil: false });
@@ -201,6 +227,9 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFShadowMap;
+  // re-rendered only when something that casts a shadow has moved (see followShadow)
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = true;
   const canvas = renderer.domElement;
   canvas.style.display = 'block';
   canvas.style.width = '100%';
@@ -232,10 +261,13 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
     fragmentShader: SKY_FRAG,
     side: BackSide,
     depthWrite: false,
+    depthFunc: LessEqualDepth,
     fog: false,
   });
   const sky = new Mesh(skyGeo, skyMat);
-  sky.renderOrder = -10;
+  // Drawn after every other opaque object, at the far plane: only the pixels the maze leaves
+  // uncovered run the cloud shader (it used to shade the whole screen first, then get painted over).
+  sky.renderOrder = 1000;
   sky.frustumCulled = false;
   sky.onBeforeRender = () => {
     sky.position.copy(camera.position);
@@ -261,10 +293,10 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
   sun.shadow.normalBias = 0.03;
   sun.shadow.radius = 3;
   const sc = sun.shadow.camera;
-  sc.left = -14;
-  sc.right = 14;
-  sc.top = 14;
-  sc.bottom = -14;
+  sc.left = -12.5;
+  sc.right = 12.5;
+  sc.top = 12.5;
+  sc.bottom = -12.5;
   sc.near = 1;
   sc.far = 50;
   scene.add(sun);
@@ -282,12 +314,10 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
   const composer = new EffectComposer(renderer, rt);
   const renderPass = new RenderPass(scene, camera);
   const bloom = new UnrealBloomPass(new Vector2(256, 256), 0.3, 0.5, 1.15);
-  const output = new OutputPass();
-  const grade = new ShaderPass(GradeShader);
+  const grade = new ShaderPass(makeFinalMaterial());
   const fxaa = new FXAAPass();
   composer.addPass(renderPass);
   composer.addPass(bloom);
-  composer.addPass(output);
   composer.addPass(grade);
   composer.addPass(fxaa);
   let quality = 2;
@@ -336,16 +366,44 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
     if (scene.background instanceof Color) scene.background.copy(fog.color);
   };
 
-  const followShadow = (x: number, z: number): void => {
+  let shadowSize = 1024;
+  const setShadowMapSize = (px: number): void => {
+    const next = Math.max(256, Math.min(2048, Math.round(px)));
+    if (next === shadowSize) return;
+    shadowSize = next;
+    shadowX = Number.NaN;
+    sun.shadow.mapSize.set(next, next);
+    // three re-creates the depth target at the new size on the next shadow pass
+    sun.shadow.map?.dispose();
+    sun.shadow.map = null;
+  };
+
+  let shadowX = Number.NaN;
+  let shadowZ = Number.NaN;
+  let shadowAge = 0;
+  const followShadow = (x: number, z: number, casterMoved = true): void => {
     // snap to shadow texels to avoid shimmering while moving
-    const texel = 24 / 1024;
+    const texel = 25 / shadowSize;
     const sx = Math.round(x / texel) * texel;
     const sz = Math.round(z / texel) * texel;
+    // the walls never move: redraw the map when the frustum steps or a caster (Pebble, a trap
+    // morph) is animating, otherwise only every 4th frame (idle breathing barely moves a shadow)
+    const moved = sx !== shadowX || sz !== shadowZ;
+    if (moved || casterMoved || ++shadowAge >= 4) {
+      shadowAge = 0;
+      renderer.shadowMap.needsUpdate = true;
+    }
+    if (!moved) return;
+    shadowX = sx;
+    shadowZ = sz;
     sun.target.position.set(sx, 0, sz);
     sun.position.set(sx + SUN_DIR.x * 25, SUN_DIR.y * 25, sz + SUN_DIR.z * 25);
   };
 
+  // count every pass of a frame (shadow map, scene, post) in renderer.info
+  renderer.info.autoReset = false;
   const render = (): void => {
+    renderer.info.reset();
     if (quality === 0) {
       renderer.render(scene, camera);
       return;
@@ -375,7 +433,16 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
       applyQuality();
     },
     quality: () => quality,
+    setShadowMapSize,
     render,
+    compileAsync: () => {
+      const prev = renderer.getRenderTarget();
+      // the post stack renders the scene into a linear half-float target: different programs
+      if (quality > 0) renderer.setRenderTarget(composer.renderTarget1);
+      const done = renderer.compileAsync(scene, camera).then(() => undefined);
+      renderer.setRenderTarget(prev);
+      return done;
+    },
     dispose: () => {
       skyGeo.dispose();
       skyMat.dispose();

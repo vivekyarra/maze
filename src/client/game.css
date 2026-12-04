@@ -1,14 +1,9 @@
 @import './ui/tokens.css';
 
-/* ================= Letterbox & stage ================= */
+/* ================= Stage ================= */
+/* The 3D scene is full-bleed at every size and orientation; only cards keep phone proportions. */
 body {
-  background-color: #7f8580;
-  background-image:
-    linear-gradient(180deg, transparent 82%, #3f8f2e 82%, #58ad3c 100%),
-    repeating-linear-gradient(90deg, transparent 0 158px, rgba(25, 28, 26, 0.28) 158px 161px),
-    repeating-linear-gradient(0deg, transparent 0 78px, rgba(25, 28, 26, 0.14) 78px 80px),
-    linear-gradient(180deg, #a9ada7, #6c736d);
-  background-attachment: fixed;
+  background: linear-gradient(180deg, #58aeee 0%, #c9e9fb 45%, #6fc246 46%, #3f8f2e 100%) fixed;
 }
 
 .app {
@@ -29,17 +24,6 @@ body {
   overflow: clip;
   background: linear-gradient(180deg, #58aeee 0%, #c9e9fb 45%, #6fc246 46%, #3f8f2e 100%);
   isolation: isolate;
-}
-
-/* Wide screens: portrait column, letterboxed by the concrete wall */
-@media (min-width: 620px) {
-  .stage {
-    width: min(100%, calc(100dvh * 0.72));
-    max-width: 600px;
-    border-left: 4px solid var(--ink);
-    border-right: 4px solid var(--ink);
-    box-shadow: 0 0 0 7px rgba(255, 246, 227, 0.3), 0 0 60px rgba(0, 0, 0, 0.5);
-  }
 }
 
 .engine-host {
@@ -1900,5 +1884,215 @@ body.ghosting .stage::after {
     gap: 12px;
     padding-top: 16px;
     padding-bottom: 16px;
+  }
+}
+
+/* ================= Wide screens & landscape ================= */
+/* The scene is full-bleed; cards keep phone proportions and sit centred over it. */
+.panel-sheet {
+  max-width: 560px;
+}
+.result {
+  width: 100%;
+  max-width: 640px;
+  margin-inline: auto;
+}
+.ghost-panel {
+  left: max(8px, var(--safe-l), calc(50% - 290px));
+  right: max(8px, var(--safe-r), calc(50% - 290px));
+}
+.overlay-dialog {
+  padding: max(16px, var(--safe-t)) max(16px, var(--safe-r)) max(16px, var(--safe-b)) max(16px, var(--safe-l));
+}
+.overlay-sheet {
+  padding-left: max(8px, var(--safe-l));
+  padding-right: max(8px, var(--safe-r));
+}
+/* big landscape views (desktop, tablets): roomier HUD, controls a thumb's reach from the corner */
+@container (min-width: 900px) and (min-height: 600px) {
+  .hud-top,
+  .ghost-top {
+    padding: max(16px, var(--safe-t)) max(20px, var(--safe-r)) 0 max(20px, var(--safe-l));
+  }
+  .ready {
+    padding: max(16px, var(--safe-t)) max(20px, var(--safe-r)) max(34px, var(--safe-b)) max(20px, var(--safe-l));
+  }
+  .move-controls {
+    right: max(28px, var(--safe-r));
+    bottom: max(32px, calc(var(--safe-b) + 16px));
+    gap: 16px;
+  }
+  .move-btn {
+    width: 92px;
+    height: 92px;
+  }
+  .hint {
+    top: calc(max(16px, var(--safe-t)) + 58px);
+  }
+  .banner-name {
+    font-size: 26px;
+    padding: 8px 22px 10px;
+  }
+  .minimap {
+    width: 150px;
+  }
+}
+
+/* short landscape (a phone on its side, a squat browser window): everything goes side by side */
+@container (max-height: 540px) and (min-aspect-ratio: 5/4) {
+  .move-controls {
+    flex-direction: row-reverse;
+    align-items: flex-end;
+    bottom: max(14px, calc(var(--safe-b) + 8px));
+  }
+  .ready {
+    padding-bottom: max(12px, var(--safe-b));
+  }
+  .ready-bottom {
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+    gap: 16px;
+  }
+  .overlay-sheet {
+    padding-top: max(34px, calc(var(--safe-t) + 30px));
+  }
+  /* result: Pebble and the verdict on the left, the tray on the right */
+  .result {
+    max-width: 860px;
+    flex-direction: row;
+    align-items: center;
+    gap: 14px;
+  }
+  .res-top {
+    flex: 1 1 0;
+    min-width: 0;
+    align-self: stretch;
+  }
+  .res-tray {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 440px;
+  }
+  .res-pebble {
+    width: min(26cqw, 42cqh);
+  }
+  .res-pebble svg {
+    max-height: 42cqh;
+  }
+  .res-burst {
+    left: 25%;
+    top: 46%;
+  }
+  .res-time-v {
+    font-size: clamp(40px, 15cqh, 72px);
+  }
+  .res-time {
+    min-height: 0;
+  }
+  .res-emblem {
+    width: 56px;
+    height: 56px;
+    padding: 9px;
+    margin-bottom: -14px;
+    translate: 64px 0;
+  }
+  .story {
+    padding: 4px 12px;
+    scale: 0.86;
+    margin: -4px 0;
+  }
+  /* ghost: the whisper panel docks bottom-right, the trap stays visible on the left */
+  .ghost-panel {
+    left: auto;
+    right: max(10px, var(--safe-r));
+    width: min(52cqw, 400px);
+    gap: 8px;
+    padding: 10px;
+  }
+  .ghost-pebble {
+    width: 76px;
+    left: -30px;
+    bottom: calc(100% - 46px);
+  }
+  .xray {
+    padding-left: 34px;
+  }
+  .xr {
+    width: 46px;
+    height: 46px;
+    padding: 6px;
+    border-radius: 14px;
+  }
+  .xr.real {
+    width: 54px;
+    height: 54px;
+  }
+  .claim {
+    width: min(100%, 92px);
+  }
+  .minimap {
+    width: clamp(84px, 26cqh, 124px);
+  }
+  /* dialogs: no Pebble peeking over the top edge (there is no room above the card) */
+  .pause,
+  .lost,
+  .ghost-end {
+    margin-top: 0;
+    gap: 10px;
+    padding: 12px 16px;
+  }
+  .panel-dialog .dlg-pebble,
+  .ghost-end-pebble {
+    width: 84px;
+    margin: 0 0 -6px;
+  }
+  .pause {
+    width: min(100%, 620px);
+  }
+  .howto {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .how-tile {
+    min-height: 50px;
+  }
+  /* leaderboard: podium beside the list */
+  .leaderboard {
+    max-width: 760px;
+    padding-top: 26px;
+  }
+  .lb-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    grid-template-rows: minmax(0, 1fr) auto auto;
+    column-gap: 12px;
+    row-gap: 6px;
+  }
+  .podium {
+    grid-column: 1;
+    grid-row: 1 / span 3;
+    align-self: end;
+    min-height: 0;
+    border-bottom: 0;
+  }
+  .lb-list {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .lb-list.lb-me {
+    grid-row: 2;
+  }
+  .lb-foot {
+    grid-column: 2;
+    grid-row: 3;
+  }
+  .lb-fail {
+    grid-column: 1 / -1;
+  }
+  .lb-peek {
+    display: none;
+  }
+  .lb-foot {
+    gap: 6px;
   }
 }
