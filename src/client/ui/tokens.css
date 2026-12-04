@@ -1,0 +1,530 @@
+/* Trust Me — shared visual system (splash + game): sticker-outline cartoon, sand / concrete / concrete, ivy & grass, sky blue, Pebble yellow + orange. */
+@font-face {
+  font-family: 'Fredoka';
+  src: url('./fonts/fredoka-700.woff2') format('woff2');
+  font-weight: 600 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --font: 'Fredoka', ui-rounded, 'SF Pro Rounded', 'Arial Rounded MT Bold', 'Hiragino Maru Gothic ProN', system-ui,
+    -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  --ink: #1e1b18;
+  --ink-2: #4a4238;
+  --ink-3: #6b6256;
+  --cream: #fff6e3;
+  --cream-2: #f6e6c3;
+  --grass: #6fc246;
+  --grass-deep: #3f8f2e;
+  --ivy: #25642f;
+  --sky: #7cc4f2;
+  --concrete-3: #a9aaab;
+  --concrete-5: #6e7073;
+  --concrete-7: #3c3e42;
+  --concrete-9: #222326;
+  /* Pebble: sunny yellow ball, orange feet = brand accent */
+  --sun: #ffd23f;
+  --sun-deep: #f2b01e;
+  --sun-soft: #fff1b0;
+  --pop: #f58a1f;
+  --pop-deep: #de6a0b;
+  --ghost: #a9d8f5;
+  --ghost-soft: #e4f3fd;
+  --ghost-deep: #3f8cc4;
+  --ghost-ink: #183a55;
+  --gold: #f6c544;
+  --gold-deep: #d99a1c;
+  --saint-soft: #fdeeb9;
+  --con: #9c6ade;
+  --con-soft: #e7d9fb;
+  --leaf: #5daa4f;
+  --heart: #ff4d5e;
+
+  --bw: 3px;
+  --drop: 0 4px 0 var(--ink);
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font);
+  font-weight: 700;
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+button:focus-visible {
+  outline: 3px solid var(--ghost-deep);
+  outline-offset: 3px;
+}
+svg {
+  display: block;
+}
+.ic {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.i {
+  display: inline-block;
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+
+/* ---------- Hearts (drawn) ---------- */
+.hearts {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.heart {
+  --hs: 24px;
+  width: var(--hs);
+  height: calc(var(--hs) * 0.92);
+  flex: none;
+  background: center / contain no-repeat
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 22'%3E%3Cpath d='M12 20.2S2.2 14.3 2.2 7.6c0-3 2.3-5.4 5.2-5.4 1.9 0 3.6 1 4.6 2.6 1-1.600 2.700-2.600 4.600-2.600 2.900 0 5.200 2.400 5.200 5.400 0 6.700-9.800 12.600-9.800 12.600z' fill='%23FF4D5E' stroke='%231E1B18' stroke-width='2.400' stroke-linejoin='round'/%3E%3Cpath d='M6.600 6.300c.600-1.200 1.600-1.700 2.600-1.600' stroke='%23FFC2C8' stroke-width='1.900' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+.heart.empty {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 22'%3E%3Cpath d='M12 20.2S2.2 14.3 2.2 7.6c0-3 2.3-5.4 5.2-5.4 1.9 0 3.6 1 4.6 2.6 1-1.600 2.700-2.600 4.600-2.600 2.900 0 5.200 2.400 5.200 5.400 0 6.700-9.800 12.600-9.800 12.600z' fill='%231E1B18' fill-opacity='.28' stroke='%231E1B18' stroke-opacity='.6' stroke-width='2.400' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+.heart.pop {
+  animation: heart-pop 0.9s var(--ease-out) both;
+}
+@keyframes heart-pop {
+  0% {
+    transform: scale(1);
+    filter: brightness(1) saturate(1);
+  }
+  25% {
+    transform: scale(1.7) rotate(-14deg);
+    filter: brightness(2) saturate(2) drop-shadow(0 0 6px #ff4d5e);
+  }
+  50% {
+    transform: scale(0.6) rotate(10deg);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* ---------- Round sticker buttons ---------- */
+.rb {
+  --s: 56px;
+  --bg: var(--cream);
+  --bg2: #fffdf6;
+  position: relative;
+  width: var(--s);
+  height: var(--s);
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  border: var(--bw) solid var(--ink);
+  background: linear-gradient(180deg, var(--bg2), var(--bg));
+  box-shadow: var(--drop), inset 0 2px 0 rgba(255, 255, 255, 0.5);
+  transition: transform 0.2s var(--spring), box-shadow 0.2s var(--spring), filter 0.2s;
+}
+.rb > .i {
+  width: 56%;
+  height: 56%;
+}
+.rb.sm {
+  --s: 48px;
+}
+.rb.primary,
+.pb {
+  --bg: var(--pop-deep);
+  --bg2: #ffab45;
+}
+.rb.ghosty,
+.pb.ghosty {
+  --bg: var(--ghost-deep);
+  --bg2: #7cc1ec;
+}
+.rb.ok {
+  --bg: #3f9d57;
+  --bg2: #7ccf8d;
+}
+.rb.xl {
+  --s: clamp(92px, 27vmin, 124px);
+  border-width: 4px;
+  box-shadow: 0 7px 0 var(--ink), inset 0 4px 0 rgba(255, 255, 255, 0.4), inset 0 -8px 0 rgba(0, 0, 0, 0.12);
+}
+.rb.xl > .i {
+  width: 52%;
+  height: 52%;
+}
+.rb:active,
+.pb:active {
+  transform: translateY(3px) scale(0.94, 0.9);
+  box-shadow: 0 1px 0 var(--ink), inset 0 2px 0 rgba(255, 255, 255, 0.3);
+  transition-duration: 0.05s;
+}
+.rb.xl:active {
+  transform: translateY(6px) scale(0.95, 0.9);
+}
+.rb[disabled],
+.pb[disabled] {
+  filter: grayscale(0.7);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.rb.busy > .i {
+  animation: spin 0.8s linear infinite;
+}
+.rb.no,
+.pb.no {
+  animation: shake-x 0.4s both;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes shake-x {
+  20% {
+    transform: translateX(-7px) rotate(-3deg);
+  }
+  45% {
+    transform: translateX(6px) rotate(3deg);
+  }
+  70% {
+    transform: translateX(-4px);
+  }
+  90% {
+    transform: translateX(2px);
+  }
+}
+/* idle pulse for the one main call to action */
+.pulse::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  border: 4px solid #fff;
+  opacity: 0;
+  pointer-events: none;
+  animation: ring 2s var(--ease-out) infinite;
+}
+.pulse {
+  animation: bob 2s ease-in-out infinite;
+}
+.pulse:active {
+  animation: none;
+}
+@keyframes ring {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.9;
+  }
+  70%,
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+@keyframes bob {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  12% {
+    transform: scale(1.07, 0.95);
+  }
+  26% {
+    transform: scale(0.97, 1.05);
+  }
+  40% {
+    transform: scale(1);
+  }
+}
+
+/* pill primary (icon + hearts) */
+.pb {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 64px;
+  min-width: 0;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: var(--bw) solid var(--ink);
+  background: linear-gradient(180deg, var(--bg2), var(--bg));
+  box-shadow: 0 5px 0 var(--ink), inset 0 3px 0 rgba(255, 255, 255, 0.4), inset 0 -5px 0 rgba(0, 0, 0, 0.12);
+  transition: transform 0.2s var(--spring), box-shadow 0.2s var(--spring);
+}
+.pb > .i {
+  width: 38px;
+  height: 38px;
+}
+.pb .heart {
+  --hs: 22px;
+}
+
+/* ---------- Chips ---------- */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 3px 12px 3px 8px;
+  border-radius: 999px;
+  border: 2.5px solid var(--ink);
+  background: var(--cream);
+  box-shadow: 0 3px 0 var(--ink);
+  font-size: 17px;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.chip > .i {
+  width: 22px;
+  height: 22px;
+}
+.chip.bare {
+  padding: 3px 10px;
+}
+
+/* ---------- Avatars + user chips ---------- */
+.av {
+  --a: 44px;
+  position: relative;
+  width: var(--a);
+  height: var(--a);
+  flex: none;
+  display: block;
+}
+.av > svg:first-child {
+  width: 100%;
+  height: 100%;
+}
+.av .badge {
+  position: absolute;
+  width: 62%;
+  height: 62%;
+  left: 19%;
+  top: -34%;
+  pointer-events: none;
+}
+.av .badge.horns {
+  top: -30%;
+  width: 96%;
+  left: 2%;
+  height: 60%;
+}
+.who {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 48px;
+  max-width: 100%;
+  font-size: 15px;
+  color: var(--ink);
+  transition: transform 0.2s var(--spring);
+}
+.who:active {
+  transform: scale(0.93);
+}
+.who .nm {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.who.col {
+  flex-direction: column;
+  gap: 3px;
+}
+.who.col .nm {
+  max-width: 100%;
+}
+
+/* ---------- Trophy medallions (Saviour / Con Artist) ---------- */
+.medals {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+}
+.medal {
+  --tone: var(--saint-soft);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 auto;
+  padding: 4px 12px 4px 4px;
+  border-radius: 999px;
+  border: 2.5px solid var(--ink);
+  background: var(--tone);
+  box-shadow: 0 3px 0 var(--ink);
+}
+.medal.con {
+  --tone: var(--con-soft);
+}
+.medal .who {
+  min-height: 44px;
+}
+.medal .av {
+  --a: 38px;
+  margin-top: 6px;
+}
+.medal .n {
+  position: absolute;
+  right: -6px;
+  top: -9px;
+  font-size: 13px;
+  line-height: 1.2;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--cream);
+  border: 2px solid var(--cream);
+}
+.medal.none {
+  padding: 4px;
+  opacity: 0.75;
+}
+.medal .ghosted {
+  width: 38px;
+  height: 38px;
+  margin: 6px 0 0;
+  border-radius: 50%;
+  border: 2.5px dashed var(--ink-3);
+  position: relative;
+}
+.medal .ghosted .badge {
+  position: absolute;
+  width: 62%;
+  height: 62%;
+  left: 19%;
+  top: -40%;
+}
+.medal .ghosted .badge.horns {
+  width: 96%;
+  left: 2%;
+}
+
+/* ---------- Pebble life: blink + waving arm ---------- */
+.pb-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: blink 4.2s infinite;
+}
+@keyframes blink {
+  0%,
+  93%,
+  100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.1);
+  }
+}
+.pb-wave {
+  transform-box: view-box;
+  transform-origin: 22px 54px;
+  animation: wave 0.9s ease-in-out infinite;
+}
+@keyframes wave {
+  0%,
+  100% {
+    transform: rotate(104deg);
+  }
+  50% {
+    transform: rotate(140deg);
+  }
+}
+
+/* ---------- Skeleton ---------- */
+.sk {
+  display: block;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(30, 27, 24, 0.14), rgba(30, 27, 24, 0.26), rgba(30, 27, 24, 0.14));
+  background-size: 200% 100%;
+  animation: sk 1.2s linear infinite;
+}
+@keyframes sk {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* ---------- Three bouncing dots (wordless "loading") ---------- */
+.dots {
+  display: inline-flex;
+  gap: 8px;
+}
+.dots i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--ink);
+  animation: dot 0.9s ease-in-out infinite;
+}
+.dots i:nth-child(2) {
+  animation-delay: 0.12s;
+}
+.dots i:nth-child(3) {
+  animation-delay: 0.24s;
+}
+@keyframes dot {
+  0%,
+  60%,
+  100% {
+    transform: none;
+    opacity: 0.35;
+  }
+  30% {
+    transform: translateY(-9px);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

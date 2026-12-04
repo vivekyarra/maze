@@ -1,3 +1,4 @@
-import { requestExpandedMode } from '@devvit/web/client';
+import { mountSplash } from './ui/splash';
 
-document.getElementById('enter')?.addEventListener('click', (e) => requestExpandedMode(e, 'game'));
+const root = document.getElementById('app');
+if (root) mountSplash(root);
