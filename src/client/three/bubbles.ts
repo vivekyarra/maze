@@ -41,6 +41,8 @@ const TOP = 16; // room for halo / horns
 const AV = 9; // avatar radius
 const ICON = 28;
 const ROW_H = 38;
+/** Minimum gap (CSS px) between a bubble and the screen edge. */
+const EDGE = 8;
 
 const layout = (look: Look): { w: number; h: number } => {
   measureCtx.font = NAME_FONT;
@@ -183,6 +185,8 @@ export const createBubbles = (): BubblesView => {
       sprite.sprite.center.set(0.5, 0);
       sprite.sprite.renderOrder = 40;
       sprite.material.opacity = 0;
+      // drawn over the walls (a wide bubble would otherwise be sliced by the corridor); line of sight gates it
+      sprite.material.depthTest = false;
       const pos = new Vector3(p.x, BUBBLE_Y, p.z);
       sprite.sprite.position.copy(pos);
       group.add(sprite.sprite);
@@ -217,11 +221,28 @@ export const createBubbles = (): BubblesView => {
     reducedMotion: boolean,
   ): number => {
     let pops = 0;
+    // one whisper at a time: only the nearest unresolved bubble in sight is shown, and none while
+    // Pebble is at a trap whose verdict is flipping (bubbles in a row would pile on top of each other)
+    let nearest: Entry | null = null;
+    let nearestD = Infinity;
+    let atVerdict = false;
+    for (const e of entries.values()) {
+      const d = Math.hypot(e.pos.x - mascot.x, e.pos.z - mascot.z) / CELL;
+      if (e.verdict) {
+        if (d < 1.1) atVerdict = true;
+        continue;
+      }
+      if (d < nearestD && d <= BUBBLE_RANGE + 0.8 && grid.lineOfSight(mascot.x, mascot.z, e.pos.x, e.pos.z)) {
+        nearest = e;
+        nearestD = d;
+      }
+    }
     for (const e of entries.values()) {
       const dCells = Math.hypot(e.pos.x - mascot.x, e.pos.z - mascot.z) / CELL;
       const range = e.verdict ? BUBBLE_RANGE + 2 : BUBBLE_RANGE;
       let target = smoothstep(range + 0.8, range, dCells);
       if (target > 0 && !grid.lineOfSight(mascot.x, mascot.z, e.pos.x, e.pos.z)) target = 0;
+      if (!e.verdict && (e !== nearest || atVerdict)) target = 0;
       e.alpha += (target - e.alpha) * damp(8, dt);
       if (!e.popped && target > 0.5) {
         e.popped = true;
@@ -253,7 +274,20 @@ export const createBubbles = (): BubblesView => {
       const camD = camera.position.distanceTo(e.pos);
       const grow = clamp(1 + (7 - camD) / 7 * 0.3, 1, 1.3);
       const k = grow * scaleK;
-      e.sprite.sprite.scale.set(e.sprite.width * upp * k * Math.max(0.02, flipX), e.sprite.height * upp * k, 1);
+      // keep the whole bubble on screen: shrink if it is wider than the view, then slide it sideways
+      // (the tail stays as close to the trap as the edge allows)
+      const vw = viewportH * camera.aspect;
+      const fit = Math.min(1, (vw - 2 * EDGE) / (e.sprite.width * k));
+      const wpx = e.sprite.width * k * fit;
+      tmp.copy(e.pos).project(camera);
+      let cx = 0.5;
+      if (tmp.z < 1 && wpx > 1) {
+        const px = (tmp.x * 0.5 + 0.5) * vw;
+        const want = clamp(px, wpx / 2 + EDGE, vw - wpx / 2 - EDGE);
+        cx = clamp(0.5 - (want - px) / wpx, -0.5, 1.5);
+      }
+      e.sprite.sprite.center.set(cx, 0);
+      e.sprite.sprite.scale.set(e.sprite.width * upp * k * fit * Math.max(0.02, flipX), e.sprite.height * upp * k * fit, 1);
     }
     return pops;
   };

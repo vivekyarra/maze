@@ -246,7 +246,7 @@ body {
 .banner {
   position: relative;
   min-width: 0;
-  margin-top: clamp(74px, 21cqw, 104px);
+  margin-top: 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -260,6 +260,9 @@ body {
   margin-left: calc(clamp(92px, 27cqw, 130px) / -2);
   z-index: -1;
   animation: peek 0.7s var(--spring) 0.25s both;
+}
+.out .banner {
+  margin-top: clamp(74px, 21cqw, 104px);
 }
 .out .banner-pebble {
   animation: float 3s ease-in-out infinite;
@@ -281,11 +284,11 @@ body {
   border: var(--bw) solid var(--ink);
   background: var(--cream);
   box-shadow: var(--drop);
-  font-size: clamp(18px, 5.6cqw, 24px);
+  font-size: clamp(16px, 5.2cqw, 24px);
   line-height: 1.1;
-  white-space: nowrap;
+  text-align: center;
+  text-wrap: balance;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 .banner-date {
   margin-top: -5px;
@@ -407,14 +410,15 @@ body {
 
 /* frosted glass Walk / Run */
 .glass {
-  background: rgba(255, 255, 255, 0.26);
-  -webkit-backdrop-filter: blur(14px) saturate(1.6);
-  backdrop-filter: blur(14px) saturate(1.6);
-  border: 2px solid rgba(255, 255, 255, 0.75);
+  /* Faux frosted glass: no backdrop-filter (blurring a live WebGL canvas every frame costs fps on phones). */
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0) 62%),
+    rgba(52, 66, 48, 0.42);
+  border: 2px solid rgba(255, 255, 255, 0.82);
   box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.7),
-    inset 0 -10px 18px rgba(255, 255, 255, 0.14),
-    0 8px 22px rgba(0, 0, 0, 0.22);
+    inset 0 2px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -10px 18px rgba(255, 255, 255, 0.1),
+    0 6px 16px rgba(0, 0, 0, 0.28);
 }
 .move-controls {
   position: absolute;
@@ -500,25 +504,37 @@ body {
 
 /* ================= Gesture hints (wordless) ================= */
 .hint {
+  /* compact strip tucked under the timer: never over Pebble, the trap ahead or its bubble */
   position: absolute;
   left: 50%;
-  bottom: clamp(150px, 30cqh, 250px);
-  transform: translateX(-50%) scale(0.6);
+  top: calc(max(10px, var(--safe-t)) + 58px);
+  transform-origin: 50% 0;
+  transform: translateX(-50%) scale(0.5);
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 14px;
-  border-radius: 24px;
-  background: rgba(255, 246, 227, 0.94);
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 12px;
+  border-radius: 22px;
+  background: rgba(255, 246, 227, 0.92);
   border: var(--bw) solid var(--ink);
-  box-shadow: var(--drop);
+  box-shadow: 0 3px 0 rgba(30, 27, 24, 0.28);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.25s, transform 0.35s var(--spring);
+  transition: opacity 0.16s, transform 0.28s var(--spring);
 }
 .hint.show {
   opacity: 1;
-  transform: translateX(-50%);
+  transform: translateX(-50%) scale(0.74);
+}
+@container (max-width: 350px) {
+  .hint.show {
+    transform: translateX(-50%) scale(0.64);
+  }
+}
+.hint .gs + .gs {
+  border-left: 2.5px solid rgba(30, 27, 24, 0.22);
+  padding-left: 10px;
 }
 .gs {
   display: flex;

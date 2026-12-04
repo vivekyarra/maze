@@ -16,6 +16,8 @@ export type RunnerEvents = {
   bump: () => void;
   nope: () => void;
   action: (kind: ActionKind, armedTrapId: number | null) => void;
+  /** A jump/roll pressed a little early was buffered for the trap ahead (it fires in the window). */
+  queued: (kind: ActionKind) => void;
   enterCell: (c: Cell) => void;
   enterTrap: (trapId: number, action: Action) => void;
   die: (trapId: number, trueType: TrapType) => void;
@@ -78,13 +80,15 @@ export type Runner = {
 };
 
 export const ARC_R = 0.34;
-const START_T = 0.3;
+const START_T = 0.42;
 const BUMP_T = 0.19;
 const ACC_UP = RUN_SPEED / 0.12;
 const ACC_DOWN = RUN_SPEED / 0.1;
 const SUSPENSE = 0.15;
 const LATE_TURN = 0.16;
 const BUFFER = 1.3;
+/** A jump/roll pressed up to this many cells before a trap's near edge is buffered, not wasted. */
+export const ACTION_BUFFER = 2.2;
 
 const DXS = [0, 1, 0, -1];
 const DYS = [-1, 0, 1, 0];
@@ -112,6 +116,9 @@ export const createRunner = (
   let holding = false;
   let holdRun = false;
   let holdBlocked = false;
+  /** Walked into a wall: stand still (the chosen walk/run mode is kept) until the player turns. */
+  let blocked = false;
+  let queued: { kind: ActionKind; id: number } | null = null;
   let lock: Lock | null = null;
   let pending: Pending | null = null;
   let act: ActiveAction | null = null;
@@ -131,9 +138,10 @@ export const createRunner = (
   const deadEnd = (x: number, y: number, d: Dir): boolean =>
     !open(x, y, d) && !open(x, y, turnLeft(d)) && !open(x, y, turnRight(d)) && open(x, y, opposite(d));
 
-  const holdingEff = (): boolean => holding && !holdBlocked;
+  const holdingEff = (): boolean => holding && !holdBlocked && !blocked;
 
   const modeSpeed = (): number => {
+    if (blocked) return 0;
     if (mode === 'run' || (holdingEff() && holdRun)) return RUN_SPEED;
     if (mode === 'walk' || holdingEff()) return WALK_SPEED;
     return 0;
@@ -185,6 +193,8 @@ export const createRunner = (
     time = 0;
     mode = 'stop';
     holdBlocked = holding;
+    blocked = false;
+    queued = null;
     lock = null;
     pending = null;
     act = null;
@@ -250,16 +260,23 @@ export const createRunner = (
   const startAction = (kind: ActionKind): void => {
     if (dead || escaped || frozen || holdAtCenter) return;
     const ahead = trap ? null : nextTrapAhead(ACTION_WINDOW);
+    // a touch early? remember it and fire the moment the trap comes into range
+    const early = ahead || trap || spd <= 0.4 ? null : nextTrapAhead(ACTION_BUFFER);
     if (act) {
       // an armed action can't be interrupted; a free hop can be upgraded to an armed one
       if (act.armed !== null || !ahead) return;
     }
     if (ahead) {
+      queued = null;
       act = { kind, armed: ahead.id, start: odo, end: odo + ahead.dist + 1.0, timeBased: false };
       if (!moved) {
         moved = true;
         ev.firstMove();
       }
+    } else if (early) {
+      queued = { kind, id: early.id };
+      ev.queued(kind);
+      return;
     } else {
       act = { kind, armed: null, start: time, end: time + (kind === 'jump' ? 0.55 : 0.62), timeBased: true };
     }
@@ -280,6 +297,8 @@ export const createRunner = (
     lock = null;
     pending = null;
     recoil = false;
+    blocked = false;
+    holdBlocked = false;
     addSnap(before);
     ev.turned(kind);
   };
@@ -337,6 +356,8 @@ export const createRunner = (
           t = -t;
           lock = null;
           pending = null;
+          blocked = false;
+          holdBlocked = false;
           addSnap(before);
           ev.turned('reverse');
           return;
@@ -508,8 +529,7 @@ export const createRunner = (
         if (spd > 0.2 && !escaped) {
           spd = 0;
           recoil = true;
-          if (holding) holdBlocked = true;
-          setModeInternal('stop');
+          blocked = true;
           ev.bump();
         } else {
           spd = 0;
@@ -517,6 +537,16 @@ export const createRunner = (
       }
     }
     if (act && actionU() >= 1) act = null;
+    // buffered jump/roll: fire as soon as its trap is in range, forget it if the trap is no longer ahead
+    if (queued && !act && !trap) {
+      const q = queued;
+      const near = nextTrapAhead(ACTION_BUFFER + 0.5);
+      if (!near || near.id !== q.id) queued = null;
+      else if (near.dist <= ACTION_WINDOW) {
+        queued = null;
+        startAction(q.kind);
+      }
+    } else if (queued && (trap || dead)) queued = null;
   };
 
   return {
@@ -524,13 +554,16 @@ export const createRunner = (
     update,
     setMode: (m) => {
       mode = m;
+      blocked = false;
       if (m !== 'stop') recoil = false;
     },
     getMode: () => mode,
     setHold: (h, run) => {
+      const wasHolding = holding;
       holding = h;
       holdRun = run;
       if (!h) holdBlocked = false;
+      else if (!wasHolding) blocked = false;
     },
     isHolding: () => holdingEff(),
     swipeTurn,

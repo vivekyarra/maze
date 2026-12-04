@@ -25,6 +25,7 @@ import {
   MAX_TRAPS,
   MIN_TRAPS,
   RUN_SPEED,
+  WALK_SPEED,
   isMeaningfulDisguise,
 } from '../../shared/rules';
 import { shortestPath } from './testkit';
@@ -332,6 +333,39 @@ describe('maze quality gate', () => {
       (counts.get(MAX_TRAPS) ?? 0) > SEEDS.length * 0.4,
       String([...counts])
     );
+  });
+
+  it('opens on a long straight corridor with the first trap seconds away', () => {
+    let roomy = 0;
+    for (const seed of SEEDS) {
+      const m = generateMaze(seed);
+      const metrics = measureMaze(m);
+      // At least 3 cells of open corridor straight ahead of the entrance (never a wall in your face).
+      assert.ok(metrics.startRun >= limits.minStartRun, `${seed}: ${metrics.startRun}`);
+      assert.ok(limits.minStartRun >= 3);
+      let x = m.start.x;
+      let y = m.start.y;
+      for (let k = 0; k < metrics.startRun; k++) {
+        assert.ok(isOpen(m, { x, y }, m.startDir), seed);
+        x += m.startDir === 1 ? 1 : 0;
+        y -= m.startDir === 0 ? 1 : 0;
+      }
+      if (metrics.startRun >= 4) roomy++;
+      // The first trap on the route is reached within ~6 s of walking (2.2 cells/s) and never
+      // sits inside the opening cells.
+      assert.ok(metrics.firstTrapIndex >= 3 && metrics.firstTrapIndex / WALK_SPEED <= 6, seed);
+    }
+    // The longer opening direction is preferred, so most mazes get 4+ cells.
+    assert.ok(roomy > SEEDS.length * 0.5, String(roomy));
+    // A maze facing a wall two cells in fails the gate with a readable reason.
+    const m = generateMaze('gate-check');
+    const open = [...m.open];
+    const at = (x: number, y: number): number => y * m.size + x;
+    const ax = m.start.x + (m.startDir === 1 ? 2 : 0);
+    const ay = m.start.y - (m.startDir === 0 ? 2 : 0);
+    open[at(ax, ay)] = (open[at(ax, ay)] ?? 0) & ~(1 << m.startDir);
+    const q = scoreMaze({ ...m, open });
+    assert.ok(q.issues.some((i) => i.startsWith('opening corridor')), String(q.issues));
   });
 
   it('retries deterministically with seed:n until a candidate passes', () => {

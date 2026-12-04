@@ -2,7 +2,7 @@
 import type { Dir } from '../../shared/maze/types';
 
 /** World units per grid cell. Cell (x, y) is centred at (x * CELL, 0, y * CELL). */
-export const CELL = 2.4;
+export const CELL = 2.7;
 /** Wall thickness / height (walls are taller than the camera so you only see the corridor ahead). */
 export const WALL_T = 0.46;
 export const WALL_H = 4.6;

@@ -14,8 +14,15 @@ export type MazeRepo = {
   getMaze(mazeId: string): Promise<MazeFull | null>;
   /** The maze for a UTC day (YYYY-MM-DD); generated and stored on first use. */
   ensureDailyMaze(day: string): Promise<MazeFull>;
-  /** A permanent maze with a random seed and its own id (no day). */
-  createDemoMaze(opts?: { id?: string; seed?: string }): Promise<MazeFull>;
+  /**
+   * A permanent maze with a random seed and its own id. No day by default; pass `day` (YYYY-MM-DD)
+   * to date-stamp it (the web demo shows today's date instead of "Demo").
+   */
+  createDemoMaze(opts?: {
+    id?: string;
+    seed?: string;
+    day?: string;
+  }): Promise<MazeFull>;
   linkPost(mazeId: string, postId: string): Promise<void>;
   mazeIdForPost(postId: string): Promise<string | undefined>;
   postIdForMaze(mazeId: string): Promise<string | undefined>;
@@ -76,13 +83,16 @@ export const createMazeRepo = (store: Store, clock: () => number): MazeRepo => {
   };
 
   const createDemoMaze = async (
-    opts: { id?: string; seed?: string } = {}
+    opts: { id?: string; seed?: string; day?: string } = {}
   ): Promise<MazeFull> => {
+    if (opts.day !== undefined && !isDayString(opts.day))
+      return fail(400, 'Bad day');
     const id = opts.id ?? `demo-${randomHex(5)}`;
     const existing = await getMaze(id);
     if (existing !== null) return existing;
     const seed = opts.seed ?? `${await secret()}|${id}`;
-    return persist({ ...generateMaze(seed, { id }), createdAt: clock() });
+    const gen = opts.day === undefined ? { id } : { id, day: opts.day };
+    return persist({ ...generateMaze(seed, gen), createdAt: clock() });
   };
 
   return {

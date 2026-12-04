@@ -33,11 +33,11 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { RunnerTrap } from '../../shared/maze/types';
 import type { TrapType } from '../../shared/rules';
 import type { Grid } from '../engine/grid';
-import { CELL, WALL_T, clamp, damp, easeOutBack, makeRng } from './constants';
+import { CELL, WALL_T, clamp, damp, easeOutBack, makeRng, smoothstep } from './constants';
 import type { Particles } from './particles';
 import { createTrapSticker, unitsPerPixel, type CanvasSprite } from './sprites';
 import { PIT_R } from './maze3d';
-import { radialTexture } from './textures';
+import { pitLipTexture, pitWallTexture, radialTexture } from './textures';
 
 export type TrapsView = {
   group: Group;
@@ -72,6 +72,8 @@ type Assets = {
   pitFloorMat: Material;
   pitEdge: BufferGeometry;
   pitEdgeMat: Material;
+  pitMound: BufferGeometry;
+  pitMoundMat: Material;
   stones: BufferGeometry;
   stoneMat: Material;
   cap: BufferGeometry;
@@ -158,22 +160,26 @@ void main() {
   float x = vUv.x * 2.0 - 1.0;
   float y = vUv.y;
   float t = uTime + uSeed * 7.0;
-  float n = fbm(vec2(vUv.x * 3.2 + uSeed, y * 2.4 - t * 1.7));
-  float n2 = fbm(vec2(vUv.x * 7.0 - uSeed, y * 5.0 - t * 3.1));
-  // several tongues across the sheet
-  float tongues = 0.55 + 0.45 * sin(vUv.x * 18.0 + uSeed * 3.0 + n * 4.0);
-  float w = mix(0.95, 0.05, pow(y, 0.8));
-  float xd = x + (n - 0.5) * 0.7 * y;
-  float body = 1.0 - smoothstep(w * 0.5, w, abs(xd));
-  float h = y / mix(0.55, 1.0, tongues) + (n2 - 0.5) * 0.45;
-  float fade = 1.0 - smoothstep(0.25, 0.95, h);
-  float f = body * fade * smoothstep(0.0, 0.08, y);
-  f = clamp(f * (0.55 + n * 1.1) * 1.7, 0.0, 1.0);
-  // dark red tongue tips -> orange -> yellow -> hot (only the core exceeds the bloom threshold)
-  vec3 col = mix(vec3(0.45, 0.04, 0.01), vec3(0.95, 0.28, 0.03), smoothstep(0.08, 0.4, f));
-  col = mix(col, vec3(1.0, 0.62, 0.16), smoothstep(0.45, 0.75, f));
-  col = mix(col, vec3(1.0, 0.9, 0.6) * 1.35, smoothstep(0.85, 1.0, f));
-  float alpha = smoothstep(0.02, 0.3, f) * 0.95;
+  // turbulence scrolling upward: slow billows + fast licks
+  float n1 = fbm(vec2(x * 1.7 + uSeed * 3.0, y * 2.0 - t * 2.1));
+  float n2 = fbm(vec2(x * 4.2 - uSeed * 5.0, y * 3.6 - t * 3.7));
+  x += (n1 - 0.5) * 0.6 * (0.15 + y);
+  // separate tongues: the flame height varies across the sheet and wanders over time
+  float tongue = 0.5 + 0.5 * sin(x * 5.6 + uSeed * 6.0 + sin(t * 2.1 + x * 2.7) * 0.9);
+  float hgt = mix(0.5, 1.0, tongue * tongue) * (1.0 - 0.5 * x * x);
+  float yy = y / max(hgt, 0.05);
+  float side = 1.0 - smoothstep(0.42, 0.92, abs(x) + y * 0.18);
+  float f = (1.0 - yy) * 1.12 * side * (1.0 - 0.35 * x * x);
+  // erode the upper part into licking tips
+  f += (n2 - 0.56) * 1.05 * smoothstep(0.08, 0.85, yy) * side;
+  f *= smoothstep(0.0, 0.06, y);
+  f = clamp(f, 0.0, 1.0);
+  // deep red tips -> red-orange -> orange -> yellow -> small hot core (the only part that blooms)
+  vec3 col = mix(vec3(0.55, 0.03, 0.0), vec3(0.98, 0.2, 0.02), smoothstep(0.04, 0.26, f));
+  col = mix(col, vec3(1.0, 0.5, 0.04), smoothstep(0.24, 0.5, f));
+  col = mix(col, vec3(1.0, 0.8, 0.2), smoothstep(0.5, 0.78, f));
+  col = mix(col, vec3(1.0, 0.95, 0.62) * 1.25, smoothstep(0.86, 1.0, f));
+  float alpha = smoothstep(0.02, 0.24, f);
   if (alpha < 0.01) discard;
   gl_FragColor = vec4(col * uIntensity, alpha);
 }`;
@@ -208,7 +214,7 @@ const buildAssets = (): Assets => {
   const flameMats = [0.13, 0.57, 0.91].map((seed, i) =>
     keepM(
       new ShaderMaterial({
-        uniforms: { uTime: fireTime, uSeed: { value: seed }, uIntensity: { value: i === 0 ? 1.1 : 0.95 } },
+        uniforms: { uTime: fireTime, uSeed: { value: seed }, uIntensity: { value: i === 0 ? 1.0 : 0.92 } },
         vertexShader: FLAME_VERT,
         fragmentShader: FLAME_FRAG,
         transparent: true,
@@ -277,43 +283,57 @@ const buildAssets = (): Assets => {
   rim.scale(1, 0.45, 1);
   const rimMat = keepM(new MeshStandardMaterial({ color: '#6b5238', roughness: 1, flatShading: true }));
   // real pit (floor is cut under hole-looking traps): dark shaft + soft dirt edge + stones
-  const pitWall = keep(new CylinderGeometry(PIT_R, PIT_R * 0.8, 1.8, 32, 6, true));
-  pitWall.translate(0, -0.9, 0);
-  colorize(pitWall, (y) => a.set('#000000').lerp(b.set('#5a4330'), Math.pow(clamp(1 + y / 1.1, 0, 1), 2.2)).clone());
-  const pitWallMat = keepM(new MeshBasicMaterial({ vertexColors: true, side: BackSide }));
+  const PIT_DEPTH = 2.6;
+  const pitWall = keep(new CylinderGeometry(PIT_R, PIT_R * 0.78, PIT_DEPTH, 40, 1, true));
+  pitWall.translate(0, -PIT_DEPTH / 2, 0);
+  const pitWallTex = pitWallTexture();
+  const pitWallMat = keepM(new MeshBasicMaterial({ map: pitWallTex, side: BackSide }));
   const pitFloor = keep(new CircleGeometry(PIT_R, 24));
   pitFloor.rotateX(-Math.PI / 2);
-  pitFloor.translate(0, -1.79, 0);
+  pitFloor.translate(0, -PIT_DEPTH + 0.01, 0);
   const pitFloorMat = keepM(new MeshBasicMaterial({ color: '#000000' }));
-  const pitEdge = keep(new RingGeometry(PIT_R - 0.01, PIT_R + 0.3, 40, 1));
+  const LIP_OUT = PIT_R + 0.36;
+  const pitEdge = keep(new RingGeometry(PIT_R - 0.045, LIP_OUT, 48, 1));
   pitEdge.rotateX(-Math.PI / 2);
-  const edgeTex = radialTexture(
-    [
-      [0, 'rgba(40,28,18,0)'],
-      [0.6, 'rgba(40,28,18,0)'],
-      [0.64, 'rgba(52,36,22,0.95)'],
-      [0.8, 'rgba(92,70,46,0.7)'],
-      [1, 'rgba(92,70,46,0)'],
-    ],
-    256,
-  );
+  const edgeTex = pitLipTexture(PIT_R / LIP_OUT, 0.9);
   const pitEdgeMat = keepM(
-    new MeshBasicMaterial({ map: edgeTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }),
+    new MeshLambertMaterial({ map: edgeTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }),
   );
+  // heaped spoil around the mouth: gives the pit a silhouette from down the corridor
+  const mound = new TorusGeometry(PIT_R + 0.17, 0.15, 7, 44);
+  mound.rotateX(-Math.PI / 2);
+  {
+    const mp = mound.getAttribute('position');
+    const mr = makeRng(41);
+    const bumps = Array.from({ length: 12 }, () => 0.55 + mr() * 0.75);
+    for (let i = 0; i < mp.count; i++) {
+      const x = mp.getX(i);
+      const z = mp.getZ(i);
+      const ang = Math.atan2(z, x);
+      const f = ((ang / (Math.PI * 2) + 1) % 1) * bumps.length;
+      const i0 = Math.floor(f) % bumps.length;
+      const k = lerpN(bumps[i0] ?? 1, bumps[(i0 + 1) % bumps.length] ?? 1, f - Math.floor(f));
+      mp.setY(i, Math.max(-0.02, mp.getY(i) * 0.62 * k));
+    }
+    mound.computeVertexNormals();
+  }
+  colorize(mound, (y) => a.set('#4a3320').lerp(b.set('#8a6a44'), clamp(y / 0.1, 0, 1)).clone());
   const stoneParts: BufferGeometry[] = [];
   const srnd = makeRng(23);
-  for (let i = 0; i < 14; i++) {
-    const ang = (i / 14) * Math.PI * 2 + srnd() * 0.3;
-    const r = PIT_R + 0.04 + srnd() * 0.12;
-    const g = new SphereGeometry(0.04 + srnd() * 0.05, 5, 4);
-    g.scale(1.2 + srnd() * 0.5, 0.6, 1);
+  for (let i = 0; i < 16; i++) {
+    const ang = (i / 16) * Math.PI * 2 + srnd() * 0.3;
+    const r = PIT_R + 0.03 + srnd() * 0.2;
+    const g = new SphereGeometry(0.035 + srnd() * 0.075, 6, 5);
+    g.scale(1.2 + srnd() * 0.5, 0.62, 1);
     g.rotateY(srnd() * 3);
     g.translate(Math.cos(ang) * r, 0.01, Math.sin(ang) * r);
     stoneParts.push(g);
   }
+  const pitMound = keep(mound);
+  const pitMoundMat = keepM(new MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 }));
   const stones = keep(mergeGeometries(stoneParts));
   for (const g of stoneParts) g.dispose();
-  const stoneMat = keepM(new MeshStandardMaterial({ color: '#8a8378', roughness: 0.9, flatShading: true }));
+  const stoneMat = keepM(new MeshStandardMaterial({ color: '#9a948a', roughness: 0.9 }));
   const cap = keep(new CircleGeometry(PIT_R + 0.03, 32));
   cap.rotateX(-Math.PI / 2);
   const capMat = keepM(new MeshLambertMaterial({ color: '#4f7d2e' }));
@@ -331,94 +351,137 @@ const buildAssets = (): Assets => {
   for (const g of crumbParts) g.dispose();
   const crumbMat = keepM(new MeshLambertMaterial({ color: '#b39066', flatShading: true }));
 
-  // thorns: an elliptical arch in the local XY plane spanning the corridor (x across).
-  const span = (CELL - WALL_T) / 2 - 0.01;
-  const apex = 1.0;
+  // thorns: a bramble thicket arching across the corridor (local x across). Thick woody vines,
+  // rooted at both walls, tapering towards the crown, twisted round each other and bristling.
+  const span = (CELL - WALL_T) / 2 - 0.02;
   const vineParts: BufferGeometry[] = [];
   const thornParts: BufferGeometry[] = [];
   const leafParts: BufferGeometry[] = [];
-  const archPoint = (t: number, twist: number, phase: number, out: Vector3): Vector3 => {
-    const ang = Math.PI * t;
-    const x = -Math.cos(ang) * span;
-    const y = Math.sin(ang) * apex;
-    const w = Math.sin(t * Math.PI * 5 + phase) * twist;
-    return out.set(x + Math.cos(ang) * w * 0.4, y + Math.sin(ang) * w * 0.6, Math.cos(t * Math.PI * 4 + phase) * twist);
-  };
-  const strands = [
-    { twist: 0.06, phase: 0, r: 0.05 },
-    { twist: 0.07, phase: 2.1, r: 0.04 },
-    { twist: 0.05, phase: 4.2, r: 0.035 },
-  ];
   const trnd = makeRng(99);
-  for (const s of strands) {
-    const pts: Vector3[] = [];
-    for (let i = 0; i <= 24; i++) pts.push(archPoint(i / 24, s.twist, s.phase, new Vector3()));
-    const curve = new CatmullRomCurve3(pts);
-    vineParts.push(new TubeGeometry(curve, 48, s.r, 5, false));
-    // thorns along the strand
-    for (let i = 0; i < 16; i++) {
-      const t = 0.04 + (i / 16) * 0.92 + trnd() * 0.03;
-      const p = curve.getPointAt(t);
-      const tan = curve.getTangentAt(t);
-      const outward = new Vector3(trnd() - 0.5, trnd() - 0.5, trnd() - 0.5).cross(tan).normalize();
-      const cone = new ConeGeometry(0.026, 0.11, 4);
-      cone.translate(0, 0.055 + s.r * 0.6, 0);
-      const q = new Object3D();
-      q.position.copy(p);
-      q.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), outward);
-      q.updateMatrix();
-      cone.applyMatrix4(q.matrix);
-      thornParts.push(cone);
+  /** Tube along a curve whose radius follows `rad(t)` (TubeGeometry rings rescaled about the centreline). */
+  const taperedTube = (curve: CatmullRomCurve3, segs: number, sides: number, rad: (t: number) => number): BufferGeometry => {
+    const g = new TubeGeometry(curve, segs, 1, sides, false);
+    const pos = g.getAttribute('position');
+    const c = new Vector3();
+    const v = new Vector3();
+    for (let i = 0; i <= segs; i++) {
+      curve.getPointAt(i / segs, c);
+      const r = rad(i / segs);
+      for (let j = 0; j <= sides; j++) {
+        const k = i * (sides + 1) + j;
+        v.fromBufferAttribute(pos, k).sub(c).multiplyScalar(r).add(c);
+        pos.setXYZ(k, v.x, v.y, v.z);
+      }
     }
-    // leaves
-    for (let i = 0; i < 6; i++) {
-      const t = 0.08 + trnd() * 0.84;
+    g.computeVertexNormals();
+    return g;
+  };
+  const addThorn = (p: Vector3, dir: Vector3, len: number, base: number): void => {
+    const cone = new ConeGeometry(base, len, 5);
+    cone.translate(0, len / 2, 0);
+    // pale tip, dark root
+    colorize(cone, (y) => a.set('#5a2c1a').lerp(b.set('#e9d2a0'), clamp(y / len, 0, 1) ** 1.6).clone());
+    const q = new Object3D();
+    q.position.copy(p);
+    q.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), dir);
+    q.updateMatrix();
+    cone.applyMatrix4(q.matrix);
+    thornParts.push(cone);
+  };
+  type Strand = { apex: number; z: number; twist: number; phase: number; r: number; turns: number };
+  const strands: Strand[] = [
+    { apex: 1.16, z: 0, twist: 0.1, phase: 0, r: 0.085, turns: 5 },
+    { apex: 1.3, z: -0.16, twist: 0.12, phase: 2.1, r: 0.07, turns: 4 },
+    { apex: 1.02, z: 0.15, twist: 0.09, phase: 4.2, r: 0.065, turns: 6 },
+    { apex: 1.22, z: 0.06, twist: 0.16, phase: 1.1, r: 0.045, turns: 7 },
+    { apex: 1.08, z: -0.08, twist: 0.15, phase: 5.0, r: 0.04, turns: 8 },
+  ];
+  const tmpT = new Vector3();
+  for (const st of strands) {
+    const pts: Vector3[] = [];
+    for (let i = 0; i <= 28; i++) {
+      const t = i / 28;
+      const ang = Math.PI * t;
+      const grip = Math.sin(ang); // no twist where the vine enters the ground
+      const w = Math.sin(t * Math.PI * st.turns + st.phase) * st.twist * grip;
+      const w2 = Math.cos(t * Math.PI * st.turns + st.phase) * st.twist * grip;
+      pts.push(new Vector3(-Math.cos(ang) * (span - 0.05) * (1 + w * 0.3), Math.sin(ang) * st.apex + w * 0.8 - 0.04, st.z * grip + w2 * 1.2));
+    }
+    const curve = new CatmullRomCurve3(pts);
+    // thick at the roots, thinner over the crown
+    vineParts.push(taperedTube(curve, 56, 7, (t) => st.r * (0.72 + 0.75 * Math.pow(Math.abs(t - 0.5) * 2, 1.6))));
+    const nTh = Math.round(18 + st.r * 120);
+    for (let i = 0; i < nTh; i++) {
+      const t = 0.05 + (i / nTh) * 0.9 + trnd() * 0.02;
       const p = curve.getPointAt(t);
-      const leaf = new SphereGeometry(0.07, 5, 3);
-      leaf.scale(1, 0.25, 0.55);
+      curve.getTangentAt(t, tmpT);
+      const outward = new Vector3(trnd() - 0.5, trnd() - 0.5, trnd() - 0.5).cross(tmpT).normalize();
+      // bias thorns downward/outward into the path so the danger reads from the corridor
+      outward.y -= 0.25;
+      outward.normalize();
+      addThorn(p.addScaledVector(outward, st.r * 0.6), outward, 0.13 + trnd() * 0.12, 0.028 + st.r * 0.22);
+    }
+    for (let i = 0; i < 5; i++) {
+      const t = 0.1 + trnd() * 0.8;
+      const p = curve.getPointAt(t);
+      const leaf = new SphereGeometry(0.085, 6, 4);
+      leaf.scale(1, 0.18, 0.55);
       const q = new Object3D();
-      q.position.copy(p);
-      q.rotation.set(trnd() * 3, trnd() * 3, trnd() * 3);
+      q.position.copy(p).add(new Vector3((trnd() - 0.5) * 0.12, 0.06 + trnd() * 0.06, (trnd() - 0.5) * 0.12));
+      q.rotation.set(trnd() * 1.2 - 0.6, trnd() * 6.3, trnd() * 1.2 - 0.6);
       q.updateMatrix();
       leaf.applyMatrix4(q.matrix);
       leafParts.push(leaf);
     }
   }
-  // dangling thorny fringe from the top so you clearly cannot walk under it
-  for (let i = 0; i < 7; i++) {
-    const t = 0.25 + (i / 6) * 0.5;
-    const top = archPoint(t, 0, 0, new Vector3());
-    const len = 0.1 + (1 - Math.abs(t - 0.5) * 2) * 0.1 + trnd() * 0.04;
+  // hanging thorny tendrils under the crown so you clearly cannot walk beneath it
+  for (let i = 0; i < 9; i++) {
+    const t = 0.2 + (i / 8) * 0.6;
+    const ang = Math.PI * t;
+    const top = new Vector3(-Math.cos(ang) * (span - 0.1), Math.sin(ang) * 1.1 - 0.06, (trnd() - 0.5) * 0.3);
+    const len = 0.14 + Math.sin(ang) * 0.16 + trnd() * 0.06;
     const curve = new CatmullRomCurve3([
       top.clone(),
-      top.clone().add(new Vector3((trnd() - 0.5) * 0.06, -len * 0.5, (trnd() - 0.5) * 0.06)),
-      top.clone().add(new Vector3((trnd() - 0.5) * 0.08, -len, (trnd() - 0.5) * 0.08)),
+      top.clone().add(new Vector3((trnd() - 0.5) * 0.1, -len * 0.5, (trnd() - 0.5) * 0.1)),
+      top.clone().add(new Vector3((trnd() - 0.5) * 0.14, -len, (trnd() - 0.5) * 0.14)),
     ]);
-    vineParts.push(new TubeGeometry(curve, 6, 0.022, 4, false));
+    vineParts.push(taperedTube(curve, 6, 5, (u) => 0.03 * (1 - u * 0.65)));
     const end = curve.getPointAt(1);
-    const cone = new ConeGeometry(0.03, 0.09, 4);
-    cone.rotateX(Math.PI);
-    cone.translate(end.x, end.y - 0.03, end.z);
-    thornParts.push(cone);
+    addThorn(end, new Vector3((trnd() - 0.5) * 0.5, -1, (trnd() - 0.5) * 0.5).normalize(), 0.13, 0.03);
+    addThorn(curve.getPointAt(0.5), new Vector3(trnd() - 0.5, -0.2, trnd() - 0.5).normalize(), 0.1, 0.024);
   }
-  // root mounds at both legs
-  for (const side of [-1, 1]) {
-    const m = new SphereGeometry(0.14, 6, 4);
-    m.scale(1, 0.55, 1.2);
-    m.translate(side * (span - 0.04), 0.02, 0);
+  // roots clawing into the turf at both feet
+  for (const sideK of [-1, 1]) {
+    for (let i = 0; i < 5; i++) {
+      const ang = (i / 4 - 0.5) * 2.6;
+      const len = 0.3 + trnd() * 0.25;
+      const from = new Vector3(sideK * (span - 0.06), 0.16, 0);
+      const dir = new Vector3(-sideK * Math.cos(ang) * 0.8, 0, Math.sin(ang));
+      const curve = new CatmullRomCurve3([
+        from,
+        from.clone().addScaledVector(dir, len * 0.5).setY(0.07),
+        from.clone().addScaledVector(dir, len).setY(-0.02),
+      ]);
+      vineParts.push(taperedTube(curve, 6, 6, (u) => 0.075 * (1 - u * 0.8)));
+    }
+    const m = new SphereGeometry(0.17, 8, 6);
+    m.scale(1, 0.7, 1.3);
+    m.translate(sideK * (span - 0.05), 0.04, 0);
     vineParts.push(m);
   }
   const vine = keep(
-    colorize(mergeGeometries(vineParts), (y) => a.set('#4e5d24').lerp(b.set('#6e5530'), clamp(1 - y / 0.8, 0, 1) * 0.7).clone()),
+    colorize(mergeGeometries(vineParts.map((g) => (g.index ? g.toNonIndexed() : g))), (y) =>
+      a.set('#3a2a18').lerp(b.set('#4f6126'), smoothstep(0.1, 1.0, y)).clone(),
+    ),
   );
   for (const g of vineParts) g.dispose();
-  const thorns = keep(mergeGeometries(thornParts));
+  const thorns = keep(mergeGeometries(thornParts.map((g) => (g.index ? g.toNonIndexed() : g))));
   for (const g of thornParts) g.dispose();
   const leaves = keep(mergeGeometries(leafParts));
   for (const g of leafParts) g.dispose();
-  const vineMat = keepM(new MeshLambertMaterial({ vertexColors: true, flatShading: true }));
-  const thornMat = keepM(new MeshLambertMaterial({ color: '#8c4a2c', flatShading: true }));
-  const leafMat = keepM(new MeshLambertMaterial({ color: '#7fae45', flatShading: true, side: DoubleSide }));
+  const vineMat = keepM(new MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 }));
+  const thornMat = keepM(new MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0 }));
+  const leafMat = keepM(new MeshLambertMaterial({ color: '#6fa23c', side: DoubleSide }));
 
   const holoMat = keepM(
     new MeshBasicMaterial({
@@ -462,6 +525,8 @@ const buildAssets = (): Assets => {
     pitFloorMat,
     pitEdge,
     pitEdgeMat,
+    pitMound,
+    pitMoundMat,
     stones,
     stoneMat,
     cap,
@@ -487,6 +552,11 @@ const buildAssets = (): Assets => {
   };
 };
 
+const lerpN = (x: number, y: number, t: number): number => x + (y - x) * t;
+
+/** Fire layouts were authored for a 1.94-wide corridor. */
+const FIRE_K = (CELL - WALL_T) / 1.94;
+
 type Flame = { mesh: Mesh; base: number; phase: number; speed: number };
 
 type Built = { obj: Group; flames: Flame[] };
@@ -503,9 +573,11 @@ const FLAME_LAYOUT: readonly (readonly [number, number, number])[] = [
 
 /** Flame sheets: [x across, z along, width, height, material index]. */
 const SHEETS: readonly (readonly [number, number, number, number, number])[] = [
-  [0, 0, 1.6, 1.6, 0],
-  [-0.3, -0.36, 1.1, 1.1, 1],
-  [0.3, 0.34, 1.15, 1.2, 2],
+  [0, 0, 1.55, 2.0, 0],
+  [-0.4, -0.3, 1.1, 1.4, 1],
+  [0.4, 0.3, 1.15, 1.5, 2],
+  [0.08, 0.42, 0.95, 1.0, 1],
+  [-0.1, -0.44, 1.0, 1.05, 2],
 ];
 
 /** cut = the floor of this cell has a pit cut (looks === 'hole'). */
@@ -561,6 +633,11 @@ const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: 
         flames.push({ mesh: inner, base: s, phase: rnd() * 10, speed: 12 + rnd() * 6 });
       }
     }
+    // the blaze fills the corridor wall to wall (inner group: `obj.scale` belongs to the reveal morph)
+    const inner = new Group();
+    inner.scale.set(FIRE_K, 1.06, FIRE_K);
+    for (const c of [...obj.children]) inner.add(c);
+    obj.add(inner);
   } else if (type === 'hole') {
     if (cut && !holo) {
       add(A.pitWall, A.pitWallMat);
@@ -568,9 +645,7 @@ const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: 
       const e = add(A.pitEdge, A.pitEdgeMat);
       e.position.y = 0.01;
       add(A.stones, A.stoneMat);
-      const r = add(A.rim, A.rimMat);
-      r.scale.setScalar((PIT_R + 0.05) / 0.66);
-      r.position.y = 0.005;
+      add(A.pitMound, A.pitMoundMat).receiveShadow = true;
     } else {
       const p = add(A.pit, A.pitMat);
       p.position.y = 0.012;
@@ -579,8 +654,10 @@ const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: 
       if (!holo) add(A.crumbs, A.crumbMat);
     }
   } else {
-    add(A.vine, A.vineMat);
-    add(A.thorns, A.thornMat);
+    const vm = add(A.vine, A.vineMat);
+    const tm = add(A.thorns, A.thornMat);
+    vm.castShadow = !holo;
+    tm.castShadow = !holo;
     if (!holo) add(A.leaves, A.leafMat);
   }
   if (cut && type !== 'hole' && !holo) {

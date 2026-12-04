@@ -5,11 +5,12 @@ import { dirOf, makeRng } from './constants';
 
 export type Canvas2D = { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
 
-export const createCanvas = (w: number, h: number): Canvas2D => {
+/** `readback`: the pixels will be read with getImageData (keeps the canvas on the CPU: no GPU stalls). */
+export const createCanvas = (w: number, h: number, readback = false): Canvas2D => {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', readback ? { willReadFrequently: true } : undefined);
   if (!ctx) throw new Error('2D canvas unavailable');
   return { canvas, ctx };
 };
@@ -27,18 +28,39 @@ const toTexture = (canvas: HTMLCanvasElement, repeat: boolean, srgb = true): Can
   return tex;
 };
 
-/** Adds per-pixel grain (tileable because it is per-pixel). */
-const grain = (c: Canvas2D, amount: number, rnd: () => number): void => {
-  const { canvas, ctx } = c;
-  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const n = (rnd() - 0.5) * amount;
-    d[i] = (d[i] ?? 0) + n;
-    d[i + 1] = (d[i + 1] ?? 0) + n;
-    d[i + 2] = (d[i + 2] ?? 0) + n * 0.9;
+let noiseTile: HTMLCanvasElement | null = null;
+/** One shared 256x256 tile of grey per-pixel noise (mid-grey = neutral). */
+const noise = (): HTMLCanvasElement => {
+  if (noiseTile) return noiseTile;
+  const S = 256;
+  const { canvas, ctx } = createCanvas(S, S);
+  const img = ctx.createImageData(S, S);
+  const d = new Uint32Array(img.data.buffer);
+  const rnd = makeRng(90210);
+  for (let i = 0; i < d.length; i++) {
+    const v = Math.floor(rnd() * 256);
+    d[i] = 0xff000000 | (v << 16) | (v << 8) | v;
   }
   ctx.putImageData(img, 0, 0);
+  noiseTile = canvas;
+  return canvas;
+};
+
+/**
+ * Adds per-pixel grain by compositing the shared noise tile in overlay mode (native, ~50x faster
+ * than a getImageData loop; `amount` is roughly the +/- range in 8-bit levels).
+ */
+const grain = (c: Canvas2D, amount: number, rnd: () => number): void => {
+  const { canvas, ctx } = c;
+  const pat = ctx.createPattern(noise(), 'repeat');
+  if (!pat) return;
+  ctx.save();
+  ctx.globalCompositeOperation = 'overlay';
+  ctx.globalAlpha = Math.min(1, amount / 44);
+  ctx.translate(-Math.floor(rnd() * 256), -Math.floor(rnd() * 256));
+  ctx.fillStyle = pat;
+  ctx.fillRect(0, 0, canvas.width + 256, canvas.height + 256);
+  ctx.restore();
 };
 
 /** Soft blob drawn with wrap-around so the texture tiles. */
@@ -68,38 +90,68 @@ const blob = (
 
 export type PbrSet = { map: CanvasTexture; normalMap: CanvasTexture; roughnessMap: CanvasTexture };
 
-/** Builds a tangent-space normal map from a grayscale height canvas (Sobel). */
-const normalFromHeight = (h: Canvas2D, strength: number, wrap: boolean): HTMLCanvasElement => {
-  const { canvas } = h;
-  const W = canvas.width;
-  const H = canvas.height;
-  const src = h.ctx.getImageData(0, 0, W, H).data;
+// The big maze-independent textures are generated once per page and shared: `prewarmTextures()` can
+// build them while the network request for today's maze is still in flight.
+const shared = new Map<string, PbrSet | CanvasTexture>();
+const markShared = (t: Texture): void => {
+  t.userData['shared'] = true;
+};
+/** True for cached textures that outlive a maze (never dispose these with the maze). */
+export const isSharedTexture = (t: Texture): boolean => t.userData['shared'] === true;
+const sharedSet = (key: string, make: () => PbrSet): PbrSet => {
+  const hit = shared.get(key);
+  if (hit && !(hit instanceof Texture)) return hit;
+  const set = make();
+  for (const t of [set.map, set.normalMap, set.roughnessMap]) markShared(t);
+  shared.set(key, set);
+  return set;
+};
+const sharedTex = (key: string, make: () => CanvasTexture): CanvasTexture => {
+  const hit = shared.get(key);
+  if (hit instanceof CanvasTexture) return hit;
+  const t = make();
+  markShared(t);
+  shared.set(key, t);
+  return t;
+};
+
+/**
+ * Builds a tangent-space normal map from a grayscale height canvas (Sobel), optionally at 1/`down`
+ * resolution (normal detail survives halving; the map is the single most expensive thing we generate).
+ */
+const normalFromHeight = (h: Canvas2D, strength: number, wrap: boolean, down = 1): HTMLCanvasElement => {
+  const W = Math.max(1, Math.floor(h.canvas.width / down));
+  const H = Math.max(1, Math.floor(h.canvas.height / down));
+  let srcCtx = h.ctx;
+  if (down > 1) {
+    const small = createCanvas(W, H, true);
+    small.ctx.drawImage(h.canvas, 0, 0, W, H);
+    srcCtx = small.ctx;
+  }
+  const src = srcCtx.getImageData(0, 0, W, H).data;
+  const hgt = new Float32Array(W * H);
+  for (let i = 0; i < hgt.length; i++) hgt[i] = (src[i * 4] ?? 0) / 255;
   const out = createCanvas(W, H);
   const img = out.ctx.createImageData(W, H);
-  const d = img.data;
-  const at = (x: number, y: number): number => {
-    const xx = wrap ? (x + W) % W : Math.min(W - 1, Math.max(0, x));
-    const yy = wrap ? (y + H) % H : Math.min(H - 1, Math.max(0, y));
-    return (src[(yy * W + xx) * 4] ?? 0) / 255;
-  };
+  const d = new Uint32Array(img.data.buffer);
+  const k = strength * down;
   for (let y = 0; y < H; y++) {
+    const yu = (y > 0 ? y - 1 : wrap ? H - 1 : 0) * W;
+    const yd = (y < H - 1 ? y + 1 : wrap ? 0 : H - 1) * W;
+    const yc = y * W;
     for (let x = 0; x < W; x++) {
-      const gx =
-        at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1);
-      const gy =
-        at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1);
-      let nx = -gx * strength;
-      let ny = gy * strength;
-      let nz = 1;
-      const l = Math.hypot(nx, ny, nz);
-      nx /= l;
-      ny /= l;
-      nz /= l;
-      const i = (y * W + x) * 4;
-      d[i] = (nx * 0.5 + 0.5) * 255;
-      d[i + 1] = (ny * 0.5 + 0.5) * 255;
-      d[i + 2] = (nz * 0.5 + 0.5) * 255;
-      d[i + 3] = 255;
+      const xl = x > 0 ? x - 1 : wrap ? W - 1 : 0;
+      const xr = x < W - 1 ? x + 1 : wrap ? 0 : W - 1;
+      const tl = hgt[yu + xl] ?? 0;
+      const tr = hgt[yu + xr] ?? 0;
+      const bl = hgt[yd + xl] ?? 0;
+      const br = hgt[yd + xr] ?? 0;
+      const gx = tr + 2 * (hgt[yc + xr] ?? 0) + br - tl - 2 * (hgt[yc + xl] ?? 0) - bl;
+      const gy = bl + 2 * (hgt[yd + x] ?? 0) + br - tl - 2 * (hgt[yu + x] ?? 0) - tr;
+      const nx = -gx * k;
+      const ny = gy * k;
+      const inv = 127.5 / Math.sqrt(nx * nx + ny * ny + 1);
+      d[yc + x] = 0xff000000 | (Math.round(127.5 + inv) << 16) | (Math.round(127.5 + ny * inv) << 8) | Math.round(127.5 + nx * inv);
     }
   }
   out.ctx.putImageData(img, 0, 0);
@@ -114,16 +166,19 @@ type Pair = { al: Canvas2D; ht: Canvas2D };
  * water streaks from the top, cracks, a dirty band and moss at the base.
  * 512x2048 maps onto one wall slab face (~1.3 x 5.2).
  */
-export const concreteSet = (seed: number, W = 512, H = 2048, panels = 4): PbrSet => {
-  const p: Pair = { al: createCanvas(W, H), ht: createCanvas(W, H) };
+export const concreteSet = (seed: number, W = 512, H = 2048, panels = 4): PbrSet =>
+  sharedSet(`concrete:${seed}:${W}:${H}:${panels}`, () => makeConcreteSet(seed, W, H, panels));
+
+const makeConcreteSet = (seed: number, W: number, H: number, panels: number): PbrSet => {
+  const p: Pair = { al: createCanvas(W, H), ht: createCanvas(W, H, true) };
   const { al, ht } = p;
   const rough = createCanvas(W / 2, H / 2);
   const rnd = makeRng(seed);
   // cool grey with green-brown weathering
   const tone = al.ctx.createLinearGradient(0, 0, 0, H);
-  tone.addColorStop(0, '#9c9d97');
-  tone.addColorStop(0.5, '#a19f97');
-  tone.addColorStop(1, '#8a8a7f');
+  tone.addColorStop(0, '#b2b1a9');
+  tone.addColorStop(0.5, '#bab7ae');
+  tone.addColorStop(1, '#a5a397');
   al.ctx.fillStyle = tone;
   al.ctx.fillRect(0, 0, W, H);
   ht.ctx.fillStyle = '#808080';
@@ -139,7 +194,7 @@ export const concreteSet = (seed: number, W = 512, H = 2048, panels = 4): PbrSet
   // heavy vertical grime / water streaks from the top (darker + slightly smoother)
   // dark weathered crown band
   const crown = al.ctx.createLinearGradient(0, 0, 0, H * 0.25);
-  crown.addColorStop(0, 'rgba(46,48,42,0.55)');
+  crown.addColorStop(0, 'rgba(46,48,42,0.4)');
   crown.addColorStop(1, 'rgba(46,48,42,0)');
   al.ctx.fillStyle = crown;
   al.ctx.fillRect(0, 0, W, H * 0.25);
@@ -280,7 +335,7 @@ export const concreteSet = (seed: number, W = 512, H = 2048, panels = 4): PbrSet
   grain(al, 16, rnd);
   grain(ht, 26, rnd);
   const map = toTexture(al.canvas, false);
-  const normalMap = toTexture(normalFromHeight(ht, 2.4, false), false, false);
+  const normalMap = toTexture(normalFromHeight(ht, 2.4, false, 2), false, false);
   const roughnessMap = toTexture(rough.canvas, false, false);
   return { map, normalMap, roughnessMap };
 };
@@ -305,10 +360,12 @@ export const postTexture = (): CanvasTexture => {
 };
 
 /** Lush turf ground (PBR, tileable): mottled greens, blade strokes, a few dirt specks. */
-export const grassSet = (): PbrSet => {
+export const grassSet = (): PbrSet => sharedSet('grass', makeGrassSet);
+
+const makeGrassSet = (): PbrSet => {
   const S = 512;
   const al = createCanvas(S, S);
-  const ht = createCanvas(S, S);
+  const ht = createCanvas(S, S, true);
   const rnd = makeRng(4242);
   al.ctx.fillStyle = '#4f7a2e';
   al.ctx.fillRect(0, 0, S, S);
@@ -346,7 +403,7 @@ export const grassSet = (): PbrSet => {
   }
   grain(al, 10, rnd);
   const map = toTexture(al.canvas, true);
-  const normalMap = toTexture(normalFromHeight(ht, 1.4, true), true, false);
+  const normalMap = toTexture(normalFromHeight(ht, 1.4, true, 2), true, false);
   const r = createCanvas(4, 4);
   r.ctx.fillStyle = '#e8e8e8';
   r.ctx.fillRect(0, 0, 4, 4);
@@ -380,7 +437,9 @@ const ivyLeaf = (ctx: CanvasRenderingContext2D, x: number, y: number, s: number,
 };
 
 /** Ivy curtain card (alpha): dense at the top, ragged strands thinning out at the bottom. */
-export const ivyTexture = (): CanvasTexture => {
+export const ivyTexture = (): CanvasTexture => sharedTex('ivy', makeIvyTexture);
+
+const makeIvyTexture = (): CanvasTexture => {
   const W = 256;
   const H = 512;
   const { canvas, ctx } = createCanvas(W, H);
@@ -474,4 +533,152 @@ export const radialTexture = (stops: readonly (readonly [number, string])[], siz
 
 export const disposeTexture = (t: Texture | null): void => {
   if (t) t.dispose();
+};
+
+/** Earth strata for the inside of a pit shaft (wraps horizontally): turf lip, topsoil, stones, darkness. */
+export const pitWallTexture = (): CanvasTexture => {
+  const W = 512;
+  const H = 256;
+  const c = createCanvas(W, H, true);
+  const { ctx } = c;
+  const rnd = makeRng(611);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#7a5433');
+  g.addColorStop(0.1, '#6a4729');
+  g.addColorStop(0.28, '#4b311d');
+  g.addColorStop(0.5, '#251710');
+  g.addColorStop(0.72, '#0a0605');
+  g.addColorStop(1, '#000000');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  // wavy strata
+  for (let k = 0; k < 9; k++) {
+    const y0 = 14 + k * 13 + rnd() * 6;
+    ctx.strokeStyle = k % 2 ? 'rgba(20,12,8,0.35)' : 'rgba(150,112,74,0.22)';
+    ctx.lineWidth = 2 + rnd() * 4;
+    ctx.beginPath();
+    for (let x = 0; x <= W; x += 16) {
+      const y = y0 + Math.sin((x / W) * Math.PI * 2 * (2 + (k % 3)) + k) * 4;
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  // embedded stones with a shadow underneath
+  for (let i = 0; i < 70; i++) {
+    const x = rnd() * W;
+    const y = 10 + Math.pow(rnd(), 1.4) * H * 0.5;
+    const r = 3 + rnd() * 8;
+    const fade = 1 - y / (H * 0.6);
+    ctx.fillStyle = `rgba(0,0,0,${0.45 * fade})`;
+    ctx.beginPath();
+    ctx.ellipse(x, y + r * 0.45, r * 1.1, r * 0.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    const v = 110 + rnd() * 60;
+    ctx.fillStyle = `rgba(${v},${v * 0.92},${v * 0.8},${0.9 * fade})`;
+    ctx.beginPath();
+    ctx.ellipse(x, y, r, r * 0.62, rnd() * 0.6 - 0.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // pale roots dangling from the turf
+  for (let i = 0; i < 46; i++) {
+    let x = rnd() * W;
+    let y = 0;
+    ctx.strokeStyle = `rgba(${190 + rnd() * 40},${160 + rnd() * 30},110,${0.35 + rnd() * 0.35})`;
+    ctx.lineWidth = 1 + rnd() * 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    const n = 3 + Math.floor(rnd() * 6);
+    for (let k = 0; k < n; k++) {
+      x += (rnd() - 0.5) * 9;
+      y += 5 + rnd() * 8;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  // dark turf lip + grass overhang at the very top
+  const lip = ctx.createLinearGradient(0, 0, 0, 12);
+  lip.addColorStop(0, 'rgba(46,70,26,0.95)');
+  lip.addColorStop(1, 'rgba(40,30,18,0)');
+  ctx.fillStyle = lip;
+  ctx.fillRect(0, 0, W, 12);
+  // the sunward side of the shaft is in shadow, the far side catches light
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  for (let y = 0; y < H; y++) {
+    const depth = y / H;
+    for (let x = 0; x < W; x++) {
+      const k = 0.62 + 0.38 * Math.cos((x / W) * Math.PI * 2) * (1 - depth);
+      const i = (y * W + x) * 4;
+      const n = (rnd() - 0.5) * 14 * (1 - depth);
+      d[i] = ((d[i] ?? 0) + n) * k;
+      d[i + 1] = ((d[i + 1] ?? 0) + n) * k;
+      d[i + 2] = ((d[i + 2] ?? 0) + n) * k;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const t = toTexture(c.canvas, false);
+  t.wrapS = RepeatWrapping;
+  return t;
+};
+
+/** Ragged ring of bare, crumbling soil around a pit mouth. `inner`/`outer` are fractions of the half-size. */
+export const pitLipTexture = (inner: number, outer: number): CanvasTexture => {
+  const S = 256;
+  const c = createCanvas(S, S);
+  const { ctx } = c;
+  const rnd = makeRng(733);
+  const h = S / 2;
+  const N = 96;
+  const ring = (r0: (a: number) => number, r1: (a: number) => number, fill: string): void => {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      const r = r1(a) * h;
+      if (i === 0) ctx.moveTo(h + Math.cos(a) * r, h + Math.sin(a) * r);
+      else ctx.lineTo(h + Math.cos(a) * r, h + Math.sin(a) * r);
+    }
+    for (let i = N; i >= 0; i--) {
+      const a = (i / N) * Math.PI * 2;
+      const r = r0(a) * h;
+      ctx.lineTo(h + Math.cos(a) * r, h + Math.sin(a) * r);
+    }
+    ctx.fill();
+  };
+  const ph = [rnd() * 6, rnd() * 6, rnd() * 6];
+  const wob = (a: number, amp: number): number =>
+    (Math.sin(a * 5 + (ph[0] ?? 0)) * 0.5 + Math.sin(a * 11 + (ph[1] ?? 0)) * 0.3 + Math.sin(a * 23 + (ph[2] ?? 0)) * 0.2) * amp;
+  const span = outer - inner;
+  ring((a) => inner - 0.02 + wob(a + 1, 0.012), (a) => outer + wob(a, span * 0.22), 'rgba(96,70,44,0.55)');
+  ring((a) => inner - 0.02 + wob(a + 1, 0.012), (a) => inner + span * 0.62 + wob(a + 2, span * 0.2), 'rgba(84,58,35,0.95)');
+  ring((a) => inner - 0.02 + wob(a + 1, 0.012), (a) => inner + span * 0.22 + wob(a + 3, span * 0.1), 'rgba(44,29,17,1)');
+  // crumbs & pebbles
+  for (let i = 0; i < 90; i++) {
+    const a = rnd() * Math.PI * 2;
+    const r = (inner + rnd() * span * 0.85) * h;
+    const v = 90 + rnd() * 90;
+    ctx.fillStyle = `rgba(${v},${v * 0.86},${v * 0.7},0.85)`;
+    ctx.beginPath();
+    ctx.ellipse(h + Math.cos(a) * r, h + Math.sin(a) * r, 1 + rnd() * 2.6, 0.8 + rnd() * 1.8, rnd() * 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return toTexture(c.canvas, false);
+};
+
+/** The wall slab variants every maze uses (kept in one place so prewarming builds exactly these). */
+export const wallSets = (): PbrSet[] => [concreteSet(1000, 512, 1024, 3), concreteSet(2017, 512, 1024, 3)];
+
+let warm = false;
+/** Generate the heavy shared textures ahead of the first maze load (idempotent, safe to skip). */
+export const prewarmTextures = (): void => {
+  if (warm) return;
+  warm = true;
+  try {
+    wallSets();
+    grassSet();
+    ivyTexture();
+  } catch {
+    warm = false; // no 2D canvas yet: the engine reports the real error when it starts
+  }
 };

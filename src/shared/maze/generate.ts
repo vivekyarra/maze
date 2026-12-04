@@ -14,6 +14,7 @@ import {
   qualityLimits,
   scoreMaze,
   straightApproach,
+  straightRun,
   type QualityLimits,
 } from './quality';
 
@@ -533,6 +534,15 @@ const buildOnce = (
 
   const steps = route.length - 1;
   if (steps < limits.minPathLength || steps > limits.maxPathLength) return null;
+  const startOpen = DIRS.filter(
+    (d) => (d === 0 || d === 1) && hasBit(open, startIdx, d)
+  );
+  // Face down the longer opening corridor (a wall two cells ahead is a poor first impression).
+  const runs = startOpen.map((d) =>
+    straightRun({ size, open }, start.x, start.y, d)
+  );
+  const longest = Math.max(0, ...runs);
+  if (longest < limits.minStartRun) return null;
   const exitDist = bfs(open, size, [exitIdx]).dist;
   const placed = chooseTraps(open, size, rng, route, dist, exitDist, limits);
   if (placed === null) return null;
@@ -550,10 +560,8 @@ const buildOnce = (
     };
   });
 
-  const startOpen = DIRS.filter(
-    (d) => (d === 0 || d === 1) && hasBit(open, startIdx, d)
-  );
-  const startDir = startOpen.length > 0 ? rng.pick(startOpen) : 0;
+  const facing = startOpen.filter((_, i) => runs[i] === longest);
+  const startDir = facing.length > 0 ? rng.pick(facing) : 0;
 
   return {
     size,
@@ -576,6 +584,7 @@ const relaxedLimits = (size: number): QualityLimits => ({
   maxPathLength: Infinity,
   maxFirstTrapIndex: Infinity,
   maxTrapGap: Infinity,
+  minStartRun: 0,
 });
 
 /** One raw candidate for `seed` (no quality gate / retry); null when traps could not be placed. */

@@ -39,7 +39,7 @@ import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferG
 import type { Dir, RunnerMaze } from '../../shared/maze/types';
 import type { Grid } from '../engine/grid';
 import { CELL, WALL_H, WALL_T, dirOf, dirX, dirZ, hashString, makeRng, yawOfDir } from './constants';
-import { concreteSet, createCanvas, floorAoTexture, grassSet, ivyTexture, radialTexture } from './textures';
+import { createCanvas, floorAoTexture, grassSet, isSharedTexture, ivyTexture, radialTexture, wallSets } from './textures';
 
 export type Maze3D = {
   group: Group;
@@ -60,7 +60,7 @@ export const setFloorUv = (g: BufferGeometry, n: number): void => {
   g.setAttribute('uv', new Float32BufferAttribute(uv, 2));
 };
 
-export const PIT_R = 0.62;
+export const PIT_R = 0.8;
 
 /** Floor tile (CELL x CELL, centred) with a circular cut for a pit. */
 const holedTileGeometry = (): BufferGeometry => {
@@ -188,18 +188,72 @@ const addWind = (
   m.customProgramCacheKey = () => key;
 };
 
-/** Inverted-U arch outline (single polygon, no holes) in the XY plane, base at y = 0. */
-const archShape = (w: number, h: number, hw: number, legH: number): Shape => {
+const NOISE_GLSL = /* glsl */ `
+float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float wNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(wHash(i), wHash(i + vec2(1.0, 0.0)), f.x), mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}`;
+
+/**
+ * World-space weathering on top of the slab texture, so no two slabs look alike (ref: monumental
+ * stained concrete): big blotchy tone shifts, dark rain streaks bleeding down from the crown,
+ * a damp dark band at the foot and moss creeping up from the grass and out of the joints.
+ */
+const addWeathering = (m: MeshStandardMaterial): void => {
+  m.onBeforeCompile = (p: WebGLProgramParametersWithUniforms) => {
+    p.vertexShader = p.vertexShader
+      .replace('void main() {', 'varying vec3 vWPos;\nvoid main() {')
+      .replace(
+        '#include <project_vertex>',
+        '#include <project_vertex>\n' +
+          '#ifdef USE_INSTANCING\nvWPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n' +
+          '#else\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#endif',
+      );
+    p.fragmentShader = p.fragmentShader
+      .replace('void main() {', `varying vec3 vWPos;\n${NOISE_GLSL}\nvoid main() {`)
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        {
+          float along = vWPos.x + vWPos.z;
+          float h = vWPos.y;
+          // four noise taps in total (walls fill most of the screen on a phone)
+          float blotch = wNoise(vec2(along * 0.42, h * 0.35));
+          float fine = wNoise(vec2(along * 5.5, h * 0.24 + 3.0));
+          float grit = wNoise(vec2(along * 13.0 + 4.0, h * 0.7));
+          float mossN = wNoise(vec2(along * 1.7 + 20.0, h * 1.1));
+          diffuseColor.rgb *= mix(0.74, 1.12, blotch * 0.7 + grit * 0.3);
+          // rain streaks: thin columns of noise stretched vertically, strongest under the crown
+          float crown = smoothstep(1.2, 4.5, h);
+          float streak = smoothstep(0.52, 0.86, fine * 0.7 + grit * 0.3) * (0.25 + 0.75 * crown);
+          diffuseColor.rgb *= 1.0 - streak * 0.5;
+          diffuseColor.rgb *= 1.0 - smoothstep(3.7, 4.6, h) * 0.3;
+          // damp foot + moss creeping up from the grass
+          float foot = 1.0 - smoothstep(0.0, 0.9, h);
+          float moss = smoothstep(0.42, 0.7, mossN * 0.6 + fine * 0.4 + foot * 0.45 - smoothstep(0.6, 3.4, h) * 0.34);
+          diffuseColor.rgb *= 1.0 - foot * 0.28;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.3, 0.11) * (0.6 + blotch * 0.7), moss * 0.62);
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'wall-weather';
+};
+
+/** A chunky round-topped door frame (outer half-width `ho`, opening half-width `hi`) in the XY plane, base at y = 0. */
+const archShape = (ho: number, hi: number, legH: number): Shape => {
   const s = new Shape();
-  s.moveTo(-w / 2, 0);
-  s.lineTo(-hw, 0);
-  s.lineTo(-hw, legH);
-  s.absarc(0, legH, hw, Math.PI, 0, true);
-  s.lineTo(hw, 0);
-  s.lineTo(w / 2, 0);
-  s.lineTo(w / 2, h);
-  s.lineTo(-w / 2, h);
-  s.lineTo(-w / 2, 0);
+  s.moveTo(-ho, 0);
+  s.lineTo(-hi, 0);
+  s.lineTo(-hi, legH);
+  s.absarc(0, legH, hi, Math.PI, 0, true);
+  s.lineTo(hi, 0);
+  s.lineTo(ho, 0);
+  s.lineTo(ho, legH);
+  s.absarc(0, legH, ho, 0, Math.PI, false);
+  s.lineTo(-ho, 0);
   return s;
 };
 
@@ -258,10 +312,10 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   const SEG_L = CELL - WALL_T + 0.02;
   const wallGeo = keepG(new RoundedBoxGeometry(SEG_L, WALL_H, WALL_T, 2, 0.035));
   wallGeo.translate(0, WALL_H / 2, 0);
-  const wallSets = [concreteSet(1000, 512, 1024, 3), concreteSet(2017, 512, 1024, 3)];
-  const wallMats = wallSets.map((set) => {
+  const slabSets = wallSets();
+  const wallMats = slabSets.map((set) => {
     texs.push(set.map, set.normalMap, set.roughnessMap);
-    return keepM(
+    const wm = keepM(
       new MeshStandardMaterial({
         map: set.map,
         normalMap: set.normalMap,
@@ -271,9 +325,11 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
         metalness: 0,
       }),
     );
+    addWeathering(wm);
+    return wm;
   });
   const buckets: Seg[][] = [[], []];
-  for (const sg of segs) buckets[Math.floor(rnd() * wallSets.length)]?.push(sg);
+  for (const sg of segs) buckets[Math.floor(rnd() * slabSets.length)]?.push(sg);
   buckets.forEach((list, vi) => {
     const mat = wallMats[vi];
     if (list.length === 0 || !mat) return;
@@ -294,7 +350,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
     for (let i = 0; i <= n; i++) {
       const touching = [hClosed(i - 1, j), hClosed(i, j), vClosed(i, j - 1), vClosed(i, j)].filter(Boolean).length;
       if (touching === 0) continue;
-      const big = touching <= 2 && rnd() < 0.14;
+      const big = touching <= 2 && rnd() < 0.24;
       posts.push({ x: (i - 0.5) * CELL, z: (j - 0.5) * CELL, s: big ? 1.25 : 1 });
     }
   }
@@ -375,7 +431,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   addWind(grassMat, wind, 0.5, 'grass-wind', 1);
   const half = CELL / 2 - WALL_T / 2;
   const tint = new Color();
-  const PER_CELL = 44;
+  const PER_CELL = 54;
   for (let y = 0; y < n; y++) {
     const spots: { x: number; z: number; s: number; yaw: number; c: number }[] = [];
     for (let x = 0; x < n; x++) {
@@ -476,16 +532,16 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   const ivies: Ivy[] = [];
   for (const sg of segs) {
     for (const side of [-1, 1]) {
-      if (rnd() > 0.32) continue;
+      if (rnd() > 0.4) continue;
       const nx = sg.yaw === 0 ? 0 : side;
       const nz = sg.yaw === 0 ? side : 0;
       const px = sg.x + nx * (WALL_T / 2 + 0.012);
       const pz = sg.z + nz * (WALL_T / 2 + 0.012);
       if (px < -CELL / 2 || pz < -CELL / 2 || px > (n - 0.5) * CELL || pz > (n - 0.5) * CELL) continue;
       const along = (rnd() - 0.5) * 0.5;
-      const w = 0.7 + rnd() * 0.6;
+      const w = 0.8 + rnd() * 0.9;
       const creep = rnd() < 0.25;
-      const h = creep ? 0.8 + rnd() * 1.0 : 1.6 + rnd() * 2.2;
+      const h = creep ? 0.8 + rnd() * 1.2 : 1.7 + rnd() * 2.6;
       ivies.push({
         x: px + (sg.yaw === 0 ? along : 0),
         y: creep ? 0 : WALL_H + 0.05,
@@ -540,13 +596,12 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   group.add(canopyMesh);
 
   // ---------- arches ----------
-  const AW = CELL - WALL_T + 0.1;
-  const AH = 2.7;
-  const HW = 0.42;
-  const LEG = 1.25;
+  const HW = 0.56;
+  const HO = 0.86;
+  const LEG = 1.2;
   const archGeo = keepG(
-    new ExtrudeGeometry(archShape(AW, AH, HW, LEG), {
-      depth: 0.22,
+    new ExtrudeGeometry(archShape(HO, HW, LEG), {
+      depth: 0.3,
       bevelEnabled: true,
       bevelThickness: 0.03,
       bevelSize: 0.03,
@@ -554,7 +609,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
       curveSegments: 20,
     }),
   );
-  const archMat = keepM(new MeshStandardMaterial({ color: '#9a978f', roughness: 0.92 }));
+  const archMat = keepM(new MeshStandardMaterial({ color: '#d2cdc0', roughness: 0.9 }));
   const openGeo = keepG(new ShapeGeometry(openingShape(HW, LEG), 20));
   const placeOnWall = (obj: Object3D, x: number, y: number, d: Dir, inset: number): void => {
     const off = CELL / 2 - WALL_T / 2 - inset;
@@ -575,7 +630,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   const portal = new Mesh(openGeo, portalMat);
   portal.position.z = 0.02;
   exitGroup.add(exitArch, portal);
-  placeOnWall(exitGroup, maze.exit.x, maze.exit.y, maze.exitDir, 0.24);
+  placeOnWall(exitGroup, maze.exit.x, maze.exit.y, maze.exitDir, 0.03);
   group.add(exitGroup);
 
   const haloTex = radialTexture([
@@ -639,8 +694,9 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
 
   // entrance: closed door behind the start
   const doorTex = gradientTexture([
-    [0, '#3f4b56'],
-    [1, '#55636f'],
+    [0, '#4a3220'],
+    [0.5, '#6b4a2c'],
+    [1, '#5a3d24'],
   ]);
   texs.push(doorTex);
   const doorMat = keepM(new MeshStandardMaterial({ map: doorTex, roughness: 0.7 }));
@@ -649,7 +705,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   const door = new Mesh(openGeo, doorMat);
   door.position.z = 0.02;
   entGroup.add(entArch, door);
-  placeOnWall(entGroup, maze.start.x, maze.start.y, maze.entranceDir, 0.24);
+  placeOnWall(entGroup, maze.start.x, maze.start.y, maze.entranceDir, 0.03);
   group.add(entGroup);
 
   const update = (time: number, flare: number): void => {
@@ -665,14 +721,14 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   };
 
   const exitWorld = (): { x: number; z: number } => ({
-    x: maze.exit.x * CELL + dirX(maze.exitDir) * (CELL / 2 - WALL_T / 2 - 0.24),
-    z: maze.exit.y * CELL + dirZ(maze.exitDir) * (CELL / 2 - WALL_T / 2 - 0.24),
+    x: maze.exit.x * CELL + dirX(maze.exitDir) * (CELL / 2 - WALL_T / 2 - 0.2),
+    z: maze.exit.y * CELL + dirZ(maze.exitDir) * (CELL / 2 - WALL_T / 2 - 0.2),
   });
 
   const dispose = (): void => {
     for (const g of geos) g.dispose();
     for (const m of mats) m.dispose();
-    for (const t of texs) t.dispose();
+    for (const t of texs) if (!isSharedTexture(t)) t.dispose();
     group.traverse((o) => {
       if (o instanceof InstancedMesh) o.dispose();
     });

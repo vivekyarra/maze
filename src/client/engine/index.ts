@@ -37,7 +37,20 @@ export type EngineDebug = {
   teleport: (c: Cell, d: Dir) => void;
   turn: (side: 'left' | 'right') => void;
   act: (kind: 'jump' | 'roll') => void;
-  state: () => { cell: Cell; dir: Dir; speed: number; mode: MoveMode; dead: boolean; escaped: boolean; fps: number; pixelRatio: number };
+  state: () => {
+    cell: Cell;
+    dir: Dir;
+    /** Visual position in cell units. */
+    pos: { x: number; y: number };
+    speed: number;
+    mode: MoveMode;
+    dead: boolean;
+    escaped: boolean;
+    fps: number;
+    pixelRatio: number;
+    /** Simulated seconds since the run started. */
+    simTime: number;
+  };
 };
 export const engineDebug = new WeakMap<Engine, EngineDebug>();
 
@@ -87,6 +100,9 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   let last = 0;
   let simTime = 0;
   let runToken = 0;
+  let loadToken = 0;
+  let compiled = false;
+  let ready: Promise<void> = Promise.resolve();
   let running = false; // a run is active (startRun called, not finished)
 
   // visual state
@@ -117,6 +133,34 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   let truth: Map<number, TrapType> | null = null;
   let glide: Glide | null = null;
   let focusTrap: number | null = null;
+  // hero shot: before a run the camera faces Pebble (he waves); it swings behind him on start
+  let hero = 1;
+  let peek = 0;
+  // breadcrumbs of where Pebble has just been: the follow camera sits back along this trail
+  const trail: { x: number; z: number }[] = [];
+  const TRAIL_BACK = 3.3;
+  const trailYaw = (): number | undefined => {
+    let px = mpos.x;
+    let pz = mpos.z;
+    let acc = 0;
+    for (let i = trail.length - 1; i >= 0; i--) {
+      const q = trail[i];
+      if (!q) break;
+      const seg = Math.hypot(q.x - px, q.z - pz);
+      if (acc + seg >= TRAIL_BACK && seg > 1e-6) {
+        const f = (TRAIL_BACK - acc) / seg;
+        return Math.atan2(px + (q.x - px) * f - mpos.x, pz + (q.z - pz) * f - mpos.z);
+      }
+      acc += seg;
+      px = q.x;
+      pz = q.z;
+    }
+    // short trail (start of a run, just turned on the spot): only trust it once it has some length
+    return acc > 1.2 ? Math.atan2(px - mpos.x, pz - mpos.z) : undefined;
+  };
+  const dropTrail = (): void => {
+    trail.length = 0;
+  };
 
   // input sources
   let pointerHold = false;
@@ -217,6 +261,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     viewH = h;
     kit.setSize(w, h, pixelRatio);
     camera.aspect = w / h;
+    // tall phone screens get a wider lens so the corridor does not feel like a slot
+    camera.fov = lerp(80, 66, clamp((w / h - 0.5) / 1.0, 0, 1));
     camera.updateProjectionMatrix();
     const s = (h * pixelRatio) / (2 * Math.tan((camera.fov * Math.PI) / 360));
     additive.setScale(s);
@@ -274,6 +320,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
         if (hint === 'move') showHint(null);
       },
       turned: (kind) => {
+        // turning on the spot / doubling back: the camera should swing in behind the new heading
+        if (kind === 'reverse' || (runner?.speed() ?? 0) < 0.4) dropTrail();
         callbacks.onSfx('turn', kind === 'arc' ? 0.5 : 0.7);
         if (hint === 'turn') showHint(null);
       },
@@ -284,7 +332,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
         const fx = mpos.x - Math.sin(yawS) * 0.35;
         const fz = mpos.z - Math.cos(yawS) * 0.35;
         burst(5, fx, 0.4, fz, ['#cfcac2', '#e0dbd2'], { speed: 0.6, up: 0.6, life: 0.5, size: 0.1, gravity: 1.5, grow: 1.8 });
-        callbacks.onMoveModeChange('stop', false);
+        callbacks.onMoveModeChange(runner?.getMode() ?? 'stop', false);
       },
       nope: () => {
         callbacks.onSfx('nope');
@@ -292,6 +340,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       },
       action: (kind) => {
         callbacks.onSfx(kind);
+      },
+      queued: () => {
+        callbacks.onSfx('turn', 0.4);
+        mascot.brace();
       },
       enterCell: () => undefined,
       enterTrap: (id, action) => {
@@ -357,7 +409,16 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     runner.reset(m.start, m.startDir);
     minimap.setMaze(m, grid);
     placeMascotAtRunner(true);
-    renderOnce();
+    // Compile every shader without freezing the page (KHR_parallel_shader_compile where available),
+    // then draw the first frame. The frame loop idles until then.
+    compiled = false;
+    const token = ++loadToken;
+    const done = (): void => {
+      if (token !== loadToken || disposed) return;
+      compiled = true;
+      renderOnce();
+    };
+    ready = renderer.compileAsync(scene, camera).then(done, done);
   };
 
   const placeMascotAtRunner = (snapCam: boolean): void => {
@@ -365,6 +426,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const v = runner.visual();
     off.x = 0;
     off.z = 0;
+    dropTrail();
     mpos.set(v.x * CELL, 0, v.y * CELL);
     yawS = yawOfDir(runner.dir());
     mascot.root.position.copy(mpos);
@@ -377,6 +439,9 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     z: mpos.z,
     yaw: yawS,
     hop: mascot.height(),
+    hero,
+    peek,
+    ...(runner && running && !ghost && runner.speed() > 0.3 ? { trailYaw: trailYaw() } : {}),
     side: 0,
     noClip: false,
     lift: 0,
@@ -395,13 +460,13 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     traps.resetAll();
     bubbles.set(bs, (id) => traps?.position(id) ?? null);
     soft.clear();
-    placeMascotAtRunner(true);
+    placeMascotAtRunner(hero <= 0);
     if (!usedHints.has('move')) showHint('move');
     callbacks.onMoveModeChange('stop', runner.isHolding());
   };
 
   // ---------- frame ----------
-  const pose: MascotPose = { speed: 0, yawRate: 0, action: 'none', actionU: 0, hold: false };
+  const pose: MascotPose = { speed: 0, yawRate: 0, action: 'none', actionU: 0, hold: false, greet: false };
 
   const stepRun = (dt: number): void => {
     if (!runner || !maze || !grid) return;
@@ -416,6 +481,11 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const tx = (v.x + off.x) * CELL;
     const tz = (v.y + off.z) * CELL;
     mpos.set(tx, 0, tz);
+    const lastCrumb = trail[trail.length - 1];
+    if (!lastCrumb || Math.hypot(lastCrumb.x - tx, lastCrumb.z - tz) > 0.18) {
+      trail.push({ x: tx, z: tz });
+      if (trail.length > 40) trail.shift();
+    }
     const spd = runner.speed();
     const targetYaw = spd > 0.05 || runner.action().kind !== 'none' ? yawOfVec(v.tx, v.ty) : yawOfDir(runner.dir());
     const prev = yawS;
@@ -427,6 +497,9 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     pose.action = a.kind;
     pose.actionU = a.u;
     pose.hold = runner.waiting();
+
+    const near = running && !death && !escape ? runner.nextTrapAhead(2.4) : null;
+    peek = near ? clamp(1.25 - near.dist / 2.4, 0, 1) : runner.waiting() ? 1 : 0;
 
     // hints
     if (running && !death && !escape) {
@@ -567,6 +640,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     raf = 0;
     if (disposed || paused || hidden) return;
     raf = requestAnimationFrame(frame);
+    if (!compiled) return;
     const dtReal = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
     last = now;
     adapt(dtReal, now);
@@ -582,6 +656,9 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     let back: number | undefined;
     let look: number | undefined;
     stepTint(dtReal);
+    const heroTarget = !running && !ghost && !glide && !death && !escape ? 1 : 0;
+    hero = heroTarget > hero ? Math.min(1, hero + dtReal / 0.9) : Math.max(0, hero - dtReal / 0.8);
+    pose.greet = heroTarget === 1;
     if (ghost || glide) {
       stepGhost(dtReal);
       if (glide) {
@@ -604,12 +681,14 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     mascot.root.rotation.y = yawS;
     mascot.update(dt, simTime, pose);
 
-    const fi: FollowInput = { ...followInput(), side, noClip, lift };
+    const fi: FollowInput = { ...followInput(), side: side * (1 - hero), noClip, lift };
     if (camYaw !== null) fi.yaw = camYaw;
     if (back !== undefined) fi.back = back;
     if (look !== undefined) fi.lookAhead = look;
     if (escape?.arrived && maze) {
       // anchor the celebration camera on the exit cell so the arch never pushes it into the walls
+      fi.cine = true;
+      fi.peek = 0;
       fi.x = maze.exit.x * CELL;
       fi.z = maze.exit.y * CELL;
     }
@@ -713,6 +792,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
 
   const engine: Engine = {
     load,
+    whenReady: () => ready,
     startRun: (b) => {
       startRun(b);
       kick();
@@ -838,6 +918,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     state: () => ({
       cell: runner?.cell() ?? { x: 0, y: 0 },
       dir: runner?.dir() ?? 0,
+      pos: { x: mpos.x / CELL, y: mpos.z / CELL },
+      simTime,
       speed: runner?.speed() ?? 0,
       mode: runner?.getMode() ?? 'stop',
       dead: runner?.isDead() ?? false,

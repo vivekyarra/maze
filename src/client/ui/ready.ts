@@ -26,7 +26,8 @@ export const showReady = (host: HTMLElement, d: InitResponse, a: ReadyActions): 
     : iconBtn('play', 'Play', 'rb xl primary pulse cta start', (e) => a.onStart(e));
 
   const banner = h('div', { class: 'banner' }, [
-    h('span', { class: 'banner-pebble', svg: pebbleSvg(out ? 'ghost' : 'wave') }),
+    // the real 3D Pebble waves from the maze behind this card; only the ghost needs a stand-in
+    out ? h('span', { class: 'banner-pebble', svg: pebbleSvg('ghost') }) : null,
     h('span', { class: 'banner-name', text: d.maze.name }),
     h('span', { class: 'banner-date', text: d.dateLabel }),
   ]);

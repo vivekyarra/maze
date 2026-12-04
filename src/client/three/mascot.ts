@@ -6,7 +6,9 @@
 // Gait is distance-driven (stride matches speed, stance feet never slide) and
 // idle/walk/run blend continuously by speed. Springs give secondary motion.
 import {
+  BackSide,
   CanvasTexture,
+  CapsuleGeometry,
   Color,
   CylinderGeometry,
   Group,
@@ -23,7 +25,7 @@ import {
 } from 'three';
 import type { TrapType } from '../../shared/rules';
 import { RUN_SPEED, WALK_SPEED } from '../../shared/rules';
-import { CELL, clamp, damp, lerp, makeRng } from './constants';
+import { CELL, clamp, damp, lerp } from './constants';
 import { createCanvas, radialTexture } from './textures';
 
 export type MascotAction = 'none' | 'jump' | 'roll';
@@ -38,6 +40,8 @@ export type MascotPose = {
   actionU: number;
   /** True while waiting at a trap for the verdict (hover / keep curled). */
   hold: boolean;
+  /** Ready screen: a friendly wave at the camera. */
+  greet?: boolean;
 };
 
 export type MascotEvent = 'step' | 'land' | 'puff' | 'plop' | 'snag' | 'dance-land';
@@ -47,6 +51,8 @@ export type Mascot = {
   update: (dt: number, time: number, pose: MascotPose) => void;
   bump: () => void;
   nope: () => void;
+  /** Little anticipation squash: a buffered jump/roll is coming. */
+  brace: () => void;
   /** Victory dance (~1.6 s, shorter when reduced). */
   celebrate: (reduced: boolean) => void;
   die: (kind: TrapType) => void;
@@ -59,13 +65,22 @@ export type Mascot = {
 };
 
 // ---- proportions (world units) ----
-const BALL_R = 0.36; // the round body
-const BALL_SQ = 0.95; // very slight vertical squash
-const HIP_Y = 0.36; // hip joints / body pivot height
-const TORSO_Y = -0.05; // ball bottom relative to hips (legs ~31% of total height)
+const BALL_R = 0.37; // the round body
+const BALL_SQ = 0.97; // very slight vertical squash
+const HIP_Y = 0.33; // hip joints / body pivot height
+const TORSO_Y = -0.08; // ball bottom relative to hips
 const HEAD_Y = BALL_R * BALL_SQ; // ball centre above the torso origin
-const HIP_X = 0.13;
-const FOOT_Y = 0.03;
+const HIP_X = 0.15;
+const FOOT_Y = 0.06;
+const ARM_REST = 0.46; // arms hang this far outward (rad) so the hands clear the silhouette from behind
+
+// palette — identical to the 2D Pebble (src/client/ui/pebble.ts)
+const C_BODY = '#ffd23f';
+const C_LEG = '#f6ad1c';
+const C_FOOT = '#f58a1f';
+const C_INK = '#4a2a10';
+const BODY_E = 0.34; // emissive lift: keeps him sunny in wall shadow (no green bounce mud)
+const LIMB_E = 0.32;
 
 type Spring = { x: number; v: number };
 const spring = (s: Spring, target: number, k: number, c: number, dt: number): number => {
@@ -76,40 +91,21 @@ const spring = (s: Spring, target: number, k: number, c: number, dt: number): nu
   return s.x;
 };
 
-/** Sunny yellow with a soft top-light gradient; optional lighter belly on the front (u = 0.5 on the lathe). */
-const featherTexture = (belly: boolean): CanvasTexture => {
-  const W = 256;
+/** Sunny yellow, lighter crown, warm orange underside (the 2D "under" shade). v = 1 is the top of the ball. */
+const bodyTexture = (): CanvasTexture => {
+  const W = 8;
   const H = 128;
   const { canvas, ctx } = createCanvas(W, H);
   const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, '#ffd83a');
-  g.addColorStop(0.6, '#ffc824');
-  g.addColorStop(1, '#f5a91c');
+  g.addColorStop(0, '#ffe168');
+  g.addColorStop(0.3, '#ffd640');
+  g.addColorStop(0.62, '#ffcb30');
+  g.addColorStop(0.84, '#fcbb24');
+  g.addColorStop(1, '#f5a61c');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
-  if (belly) {
-    const bx = W * 0.5;
-    const by = H * 0.62;
-    const r = ctx.createRadialGradient(bx, by, 0, bx, by, 62);
-    r.addColorStop(0, '#ffeb9a');
-    r.addColorStop(0.65, '#ffe17a');
-    r.addColorStop(1, 'rgba(255,233,160,0)');
-    ctx.fillStyle = r;
-    ctx.beginPath();
-    ctx.ellipse(bx, by, 62, 56, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // very soft feather mottling
-  const rnd = makeRng(belly ? 3 : 4);
-  for (let i = 0; i < 60; i++) {
-    ctx.fillStyle = rnd() < 0.5 ? 'rgba(255,240,180,0.18)' : 'rgba(230,160,40,0.10)';
-    ctx.beginPath();
-    ctx.ellipse(rnd() * W, rnd() * H, 6 + rnd() * 6, 3 + rnd() * 3, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
   const t = new CanvasTexture(canvas);
   t.colorSpace = SRGBColorSpace;
-  t.anisotropy = 4;
   return t;
 };
 
@@ -124,12 +120,25 @@ const addRim = (m: MeshStandardMaterial, color: string, strength: number): Rim =
       .replace('void main() {', 'uniform vec3 uRimColor;\nuniform float uRimStrength;\nvoid main() {')
       .replace(
         '#include <opaque_fragment>',
-        'float rimF = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 2.4);\n' +
+        'float rimF = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 2.6);\n' +
           'outgoingLight += uRimColor * rimF * uRimStrength;\n#include <opaque_fragment>',
       );
   };
   m.customProgramCacheKey = () => 'pebble-rim';
   return rim;
+};
+
+/** Inverted-hull ink outline (like the 2D sticker): back faces pushed out along the normal. */
+const outlineMaterial = (width: number): MeshBasicMaterial => {
+  const m = new MeshBasicMaterial({ color: C_INK, side: BackSide });
+  m.onBeforeCompile = (p: WebGLProgramParametersWithUniforms) => {
+    p.vertexShader = p.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>\ntransformed += normalize(normal) * ${width.toFixed(4)};`,
+    );
+  };
+  m.customProgramCacheKey = () => `pebble-ink-${width}`;
+  return m;
 };
 
 export const createMascot = (): Mascot => {
@@ -145,102 +154,118 @@ export const createMascot = (): Mascot => {
   torso.position.y = TORSO_Y;
   head.position.y = HEAD_Y;
 
-  const bodyTex = featherTexture(true);
-  // soft fluffy look: physical sheen (fuzz at grazing angles) + warm fresnel rim
-  const fluff = { roughness: 0.78, metalness: 0, sheen: 0.55, sheenColor: new Color('#ffe9a0'), sheenRoughness: 0.5 };
-  const skin = new MeshPhysicalMaterial({ map: bodyTex, ...fluff });
-  const limbMat = new MeshPhysicalMaterial({ color: '#f7a928', ...fluff }); // arms + hands
-  const footMat = new MeshStandardMaterial({ color: '#f08c22', roughness: 0.6 }); // legs + feet
-  const eyeMat = new MeshPhysicalMaterial({ color: '#3a1d0e', roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.05 });
+  const bodyTex = bodyTexture();
+  // glossy toy plastic: clear-coat highlight + warm fresnel rim + emissive lift
+  const gloss = { roughness: 0.5, metalness: 0, clearcoat: 0.45, clearcoatRoughness: 0.3, envMapIntensity: 0.3 };
+  const skin = new MeshPhysicalMaterial({ map: bodyTex, ...gloss });
+  const limbMat = new MeshPhysicalMaterial({ color: C_BODY, ...gloss }); // arms + hands
+  const legMat = new MeshPhysicalMaterial({ color: C_LEG, ...gloss });
+  const footMat = new MeshPhysicalMaterial({ color: C_FOOT, ...gloss, roughness: 0.42 });
+  const eyeMat = new MeshPhysicalMaterial({ color: '#3a2416', roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 });
   const shineMat = new MeshBasicMaterial({ color: '#ffffff' });
-  const cheekMat = new MeshBasicMaterial({ color: '#ff8a8a', transparent: true, opacity: 0.55, depthWrite: false });
-  const mouthMat = new MeshStandardMaterial({ color: '#8a3a1a', roughness: 0.6 });
-  const rims = [addRim(skin, '#ffeaa8', 0.3), addRim(limbMat, '#ffeaa8', 0.25), addRim(footMat, '#ffe0c0', 0.25)];
-  const allMats = [skin, limbMat, footMat, eyeMat, shineMat, cheekMat, mouthMat];
-  const WARM = new Color('#ffb000');
-  const WARM_I = 0.14;
-  for (const m of [skin, limbMat]) {
-    m.emissive.copy(WARM);
-    m.emissiveIntensity = WARM_I;
+  const cheekMat = new MeshBasicMaterial({ color: '#ff8f84', transparent: true, opacity: 0.85, depthWrite: false });
+  const mouthMat = new MeshBasicMaterial({ color: '#3a2416' });
+  const inkMat = outlineMaterial(0.014);
+  const rims = [addRim(skin, '#fff1b8', 0.2), addRim(limbMat, '#fff1b8', 0.18), addRim(legMat, '#ffe9b0', 0.25), addRim(footMat, '#ffd9b0', 0.3)];
+  const allMats = [skin, limbMat, legMat, footMat, eyeMat, shineMat, cheekMat, mouthMat, inkMat];
+  const warmMats: [MeshPhysicalMaterial, string, number][] = [
+    [skin, '#ffc01a', BODY_E],
+    [limbMat, '#ffc01a', LIMB_E],
+    [legMat, '#f79a10', LIMB_E],
+    [footMat, '#f57a10', LIMB_E],
+  ];
+  for (const [m, c, k] of warmMats) {
+    m.emissive.set(c);
+    m.emissiveIntensity = k;
   }
+  const inks: Mesh[] = [];
+  /** Adds the ink hull as a child so it follows every squash/stretch. */
+  const ink = <T extends Mesh>(m: T): T => {
+    m.castShadow = true; // a crisp sun shadow on the grass (the soft blob below is the contact shadow)
+    const o = new Mesh(m.geometry, inkMat);
+    m.add(o);
+    inks.push(o);
+    return m;
+  };
 
   const ballGeo = new SphereGeometry(BALL_R, 48, 32);
   ballGeo.scale(1, BALL_SQ, 1);
-  // rotate so the lighter belly (texture u = 0.5) faces forward (-Z)
-  ballGeo.rotateY(Math.PI / 2);
-  const ball = new Mesh(ballGeo, skin);
+  const ball = ink(new Mesh(ballGeo, skin));
   head.add(ball);
 
-  // face: big glossy eyes with two highlights, blush, small smile
-  const eyeGeo = new SphereGeometry(0.075, 24, 16);
-  const shineGeo = new SphereGeometry(0.024, 10, 8);
-  const cheekGeo = new SphereGeometry(0.06, 14, 10);
+  // face: big glossy eyes with two highlights, blush, small smile (proportions of the 2D Pebble, a touch bigger)
+  const eyeGeo = new SphereGeometry(0.094, 24, 16);
+  const shineGeo = new SphereGeometry(0.03, 10, 8);
+  const cheekGeo = new SphereGeometry(0.072, 14, 10);
   const eyes: Mesh[] = [];
   const shines: Mesh[] = [];
+  const EYE_SX = 0.86;
+  const EYE_SY = 1.1;
+  const EYE_SZ = 0.42;
   const onHead = (az: number, el: number, r: number): Vector3 =>
     new Vector3(Math.sin(az) * Math.cos(el) * r, Math.sin(el) * r * BALL_SQ, -Math.cos(az) * Math.cos(el) * r);
   for (const side of [-1, 1]) {
-    const p = onHead(side * 0.3, 0.14, BALL_R * 0.96);
+    const p = onHead(side * 0.4, 0.1, BALL_R * 0.955);
     const eye = new Mesh(eyeGeo, eyeMat);
     eye.position.copy(p);
-    eye.scale.set(0.85, 1.12, 0.5);
+    eye.scale.set(EYE_SX, EYE_SY, EYE_SZ);
     eye.lookAt(p.clone().multiplyScalar(2));
     head.add(eye);
     eyes.push(eye);
     const s1 = new Mesh(shineGeo, shineMat);
-    s1.position.copy(onHead(side * 0.3 - 0.045, 0.2, BALL_R * 1.0));
+    s1.position.copy(onHead(side * 0.4 + 0.075, 0.2, BALL_R * 1.045));
     head.add(s1);
     const s2 = new Mesh(shineGeo, shineMat);
     s2.scale.setScalar(0.5);
-    s2.position.copy(onHead(side * 0.3 + 0.03, 0.09, BALL_R * 1.0));
+    s2.position.copy(onHead(side * 0.4 - 0.06, 0.02, BALL_R * 1.05));
     head.add(s2);
     shines.push(s1, s2);
-    const cp = onHead(side * 0.56, -0.08, BALL_R * 0.97);
+    const cp = onHead(side * 0.78, -0.2, BALL_R * 0.975);
     const cheek = new Mesh(cheekGeo, cheekMat);
     cheek.position.copy(cp);
-    cheek.scale.set(1, 0.6, 0.3);
+    cheek.scale.set(1.05, 0.66, 0.22);
     cheek.lookAt(cp.clone().multiplyScalar(2));
     head.add(cheek);
   }
-  const mouthGeo = new TorusGeometry(0.04, 0.011, 8, 20, Math.PI);
+  const mouthGeo = new TorusGeometry(0.056, 0.0135, 8, 20, Math.PI);
   mouthGeo.rotateZ(Math.PI); // U-shaped smile
   const mouth = new Mesh(mouthGeo, mouthMat);
-  const mp = onHead(0, -0.07, BALL_R * 0.99);
+  const mp = onHead(0, -0.13, BALL_R * 1.0);
   mouth.position.copy(mp);
   mouth.lookAt(mp.clone().multiplyScalar(2));
   head.add(mouth);
 
-  // arms: pivot at the sides of the ball, hang slightly outward so they read from behind
-  const armGeo = new CylinderGeometry(0.042, 0.036, 0.2, 12);
-  armGeo.translate(0, -0.1, 0);
-  const handGeo = new SphereGeometry(0.075, 16, 12);
+  // arms: chunky, pivot at the sides of the ball, hanging outward so the round hands read from behind
+  const armGeo = new CapsuleGeometry(0.058, 0.13, 6, 14);
+  armGeo.translate(0, -0.115, 0);
+  const handGeo = new SphereGeometry(0.098, 18, 14);
   const arms: Group[] = [];
   for (const side of [-1, 1]) {
     const pivot = new Group();
-    pivot.position.set(side * BALL_R * 0.9, HEAD_Y - 0.02, 0.02);
+    pivot.position.set(side * BALL_R * 0.93, HEAD_Y - 0.04, 0.0);
     const limb = new Group();
-    limb.rotation.z = side * 0.42;
-    const arm = new Mesh(armGeo, limbMat);
-    const hand = new Mesh(handGeo, limbMat);
-    hand.position.y = -0.24;
+    limb.rotation.z = side * ARM_REST;
+    const arm = ink(new Mesh(armGeo, limbMat));
+    const hand = ink(new Mesh(handGeo, limbMat));
+    hand.position.y = -0.26;
     limb.add(arm, hand);
     pivot.add(limb);
     torso.add(pivot);
     arms.push(pivot);
   }
-  // legs (capsule hip->ankle) + rounded shoe-like feet, planted in rig space
-  const legGeo = new CylinderGeometry(0.04, 0.036, 1, 12);
-  const footGeo = new SphereGeometry(0.075, 18, 12);
-  footGeo.scale(0.95, 0.58, 1.45);
-  footGeo.translate(0, 0.01, -0.035);
+  // legs (hip->ankle) + big rounded shoe-like feet, planted in rig space
+  const legGeo = new CylinderGeometry(0.068, 0.062, 1, 14);
+  const footGeo = new SphereGeometry(0.112, 20, 14);
+  footGeo.scale(1.0, 0.6, 1.4);
+  footGeo.translate(0, 0.0, -0.045);
   const legs: Mesh[] = [];
   const feet: Group[] = [];
   for (let i = 0; i < 2; i++) {
-    const leg = new Mesh(legGeo, footMat);
+    const leg = ink(new Mesh(legGeo, legMat));
     rig.add(leg);
     legs.push(leg);
     const foot = new Group();
-    foot.add(new Mesh(footGeo, footMat));
+    foot.add(ink(new Mesh(footGeo, footMat)));
     rig.add(foot);
     feet.push(foot);
   }
@@ -281,6 +306,7 @@ export const createMascot = (): Mascot => {
   let rollSpin = 0;
   let blinkT = 2;
   let ghost = false;
+  let greetK = 0;
   const headPitch: Spring = { x: 0, v: 0 };
   const headRoll: Spring = { x: 0, v: 0 };
   const jiggle: Spring = { x: 0, v: 0 };
@@ -297,6 +323,8 @@ export const createMascot = (): Mascot => {
 
   /** Feet targets in rig space: [x, y, z] per foot. */
   const footPos: [Vector3, Vector3] = [new Vector3(-HIP_X, FOOT_Y, 0), new Vector3(HIP_X, FOOT_Y, 0)];
+  /** Foot pitch (toe up > 0) per foot: toe-off / heel-strike roll. */
+  const footPitch: [number, number] = [0, 0];
 
   const placeLegs = (): void => {
     // hip joints in rig space (approximate hips rotation by its position + roll)
@@ -307,6 +335,7 @@ export const createMascot = (): Mascot => {
       const fp = footPos[i];
       if (!foot || !leg || !fp) continue;
       foot.position.copy(fp);
+      foot.rotation.x = footPitch[i] ?? 0;
       tmpA.set(side * HIP_X, 0.0, 0.02).applyEuler(hips.rotation).add(hips.position);
       tmpB.copy(fp).setY(fp.y + 0.025);
       const len = tmpA.distanceTo(tmpB);
@@ -334,6 +363,8 @@ export const createMascot = (): Mascot => {
     footPos[0].set(-HIP_X, FOOT_Y, 0);
     footPos[1].set(HIP_X, FOOT_Y, 0);
     for (const f of feet) f.scale.set(1, 1, 1);
+    footPitch[0] = 0;
+    footPitch[1] = 0;
   };
 
   const gait = (dt: number, time: number, pose: MascotPose): void => {
@@ -341,8 +372,9 @@ export const createMascot = (): Mascot => {
     const vu = v * CELL; // units/s
     moveAmt = lerp(moveAmt, clamp(v / 0.9, 0, 1), damp(14, dt));
     runAmt = lerp(runAmt, clamp((v - WALK_SPEED) / (RUN_SPEED - WALK_SPEED), 0, 1), damp(8, dt));
-    const stride = lerp(1.0, 1.7, runAmt); // units per full cycle (2 steps)
-    const beta = lerp(0.52, 0.34, runAmt); // stance fraction
+    // a brisk jog that opens into a bounding run with real air time (cadence ~7-8 footfalls/s, not a blur)
+    const stride = lerp(1.6, 2.6, runAmt); // units per full cycle (2 steps)
+    const beta = lerp(0.4, 0.26, runAmt); // stance fraction
     const prevPhase = phase;
     phase = (phase + (vu * dt) / stride) % 1;
     // footfalls at phase 0 and 0.5
@@ -351,7 +383,7 @@ export const createMascot = (): Mascot => {
       emit('step', clamp(v / RUN_SPEED, 0.3, 1));
     }
     const L = beta * stride;
-    const lift = lerp(0.08, 0.14, runAmt);
+    const lift = lerp(0.1, 0.17, runAmt);
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
       const p = (phase + i * 0.5) % 1;
@@ -364,13 +396,15 @@ export const createMascot = (): Mascot => {
         const s = (p - beta) / (1 - beta);
         const e = s * s * (3 - 2 * s);
         f = -L / 2 + e * L;
-        y = Math.sin(s * Math.PI) * lift;
+        // lift with an extra back-kick early in the swing (the sole flashes at the camera when running)
+        y = Math.sin(s * Math.PI) * (lift + 0.1 * runAmt * (1 - s));
+        footPitch[i] = (-1.15 * (1 - s) + 0.55 * s) * Math.sin(s * Math.PI) * moveAmt * (0.55 + 0.6 * runAmt);
       }
       const fp = footPos[i];
       if (fp) fp.set(side * HIP_X * lerp(1, 0.85, runAmt), FOOT_Y + y * moveAmt, -f * moveAmt);
     }
     // body: bob synced to footfalls (low at contact, high mid-stance / flight)
-    const bobA = lerp(0.028, 0.06, runAmt) * moveAmt;
+    const bobA = lerp(0.045, 0.1, runAmt) * moveAmt;
     const bob = (0.5 - 0.5 * Math.cos(phase * Math.PI * 4)) * bobA;
     const accel = dt > 0 ? (v - prevSpeed) / dt : 0;
     prevSpeed = v;
@@ -389,7 +423,7 @@ export const createMascot = (): Mascot => {
       ar.rotation.x = lagged + 0.35 * runAmt * moveAmt;
       // wings also lift outward on each step so the swing reads from behind
       const stepLift = moveAmt * (1 - runAmt) * (0.12 + 0.12 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 4)));
-      const flap = runAmt * moveAmt * (0.35 + 0.25 * Math.sin(time * 22)) + stepLift;
+      const flap = runAmt * moveAmt * (0.3 + 0.12 * Math.sin(phase * Math.PI * 4)) + stepLift;
       al.rotation.z = -flap;
       ar.rotation.z = flap;
     }
@@ -425,7 +459,7 @@ export const createMascot = (): Mascot => {
       placeLegs();
       return;
     }
-    for (const e of eyes) e.scale.y = 1.12 * eyeOpen;
+    for (const e of eyes) e.scale.y = EYE_SY * eyeOpen;
     for (const s of shines) s.visible = eyeOpen > 0.5;
     gait(dt, time, pose);
 
@@ -522,6 +556,19 @@ export const createMascot = (): Mascot => {
       for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * 0.7 * k;
       if (nopeT > 0.45) nopeT = -1;
     }
+    greetK = lerp(greetK, pose.greet && moveAmt < 0.05 ? 1 : 0, damp(7, dt));
+    if (greetK > 0.01) {
+      // friendly wave: right arm up and waggling, a happy little bounce and head tilt
+      const ar = arms[1];
+      if (ar) {
+        ar.rotation.z = lerp(ar.rotation.z, 2.0 + Math.sin(time * 9) * 0.38, greetK);
+        ar.rotation.x = lerp(ar.rotation.x, -0.15, greetK);
+      }
+      head.rotation.z += 0.1 * greetK + Math.sin(time * 4.5) * 0.03 * greetK;
+      head.rotation.y *= 1 - greetK;
+      hips.position.y += Math.abs(Math.sin(time * 4.5)) * 0.022 * greetK;
+      mouth.scale.set(1 + 0.25 * greetK, 1 + 0.5 * greetK, 1);
+    }
     if (danceT >= 0) {
       danceT += dt;
       animateDance(time);
@@ -573,7 +620,7 @@ export const createMascot = (): Mascot => {
     const kick = Math.max(0, Math.sin(time * 16));
     footPos[0].y += kick * 0.05 * (y > 0.05 ? 1 : 0);
     footPos[1].y += (1 - kick) * 0.05 * (y > 0.05 ? 1 : 0);
-    for (const e of eyes) e.scale.y = 0.5; // happy squint
+    for (const e of eyes) e.scale.y = EYE_SY * 0.55; // happy squint
     mouth.scale.set(1.35, 1.8, 1); // big open smile
     if (t > (danceReduced ? 1.0 : 1.7)) {
       // settle into a happy bounce
@@ -588,21 +635,22 @@ export const createMascot = (): Mascot => {
       rig.position.y = up + Math.max(0, deathStartY * (1 - t / 0.2));
       const k = clamp(t / 0.25, 0, 1);
       skin.color.copy(white).lerp(soot, k);
-      limbMat.color.set('#f7a928').lerp(soot, k);
-      footMat.color.set('#f08c22').lerp(soot, k);
-      for (const mm of [skin, limbMat]) mm.emissiveIntensity = ghost ? 0.45 : WARM_I * (1 - k);
+      limbMat.color.set(C_BODY).lerp(soot, k);
+      legMat.color.set(C_LEG).lerp(soot, k);
+      footMat.color.set(C_FOOT).lerp(soot, k);
+      for (const [mm, , e0] of warmMats) mm.emissiveIntensity = ghost ? 0.45 : e0 * (1 - k);
       if (t < 0.3) {
         const st = 1 + Math.sin((t / 0.3) * Math.PI) * 0.25;
         torso.scale.set(1 / Math.sqrt(st), st, 1 / Math.sqrt(st));
         head.position.y = HEAD_Y + 0.08 * Math.sin((t / 0.3) * Math.PI);
-        for (const e of eyes) e.scale.set(1.0, 1.35, 0.5);
+        for (const e of eyes) e.scale.set(EYE_SX * 1.15, EYE_SY * 1.22, EYE_SZ);
       } else {
         const s2 = 1 - Math.min(0.12, (t - 0.3) * 0.4);
         torso.scale.set(1 + (1 - s2) * 0.6, s2, 1 + (1 - s2) * 0.6);
         hips.position.y = HIP_Y - 0.06;
         rig.rotation.z = Math.sin(time * 3) * 0.05;
         head.rotation.z = Math.sin(time * 2.2) * 0.12;
-        for (const e of eyes) e.scale.set(0.85, Math.sin(time * 5) > 0.8 ? 0.15 : 1.12, 0.5);
+        for (const e of eyes) e.scale.set(EYE_SX, Math.sin(time * 5) > 0.8 ? 0.15 : EYE_SY, EYE_SZ);
       }
       for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * (t < 0.3 ? 2.4 : 0.25);
       if (deathEvents === 0 && t > 0.08) {
@@ -615,7 +663,7 @@ export const createMascot = (): Mascot => {
         rig.position.y = deathStartY;
         head.rotation.x = 0.5 * clamp(t / 0.12, 0, 1);
         for (const [i, a] of arms.entries()) a.rotation.z = (i === 0 ? -1 : 1) * (1.6 + Math.sin(time * 30 + i) * 0.5);
-        for (const e of eyes) e.scale.set(1.0, 1.35, 0.5);
+        for (const e of eyes) e.scale.set(EYE_SX * 1.15, EYE_SY * 1.22, EYE_SZ);
         footPos[0].y += Math.max(0, Math.sin(time * 30)) * 0.06;
         footPos[1].y += Math.max(0, -Math.sin(time * 30)) * 0.06;
       } else {
@@ -648,7 +696,7 @@ export const createMascot = (): Mascot => {
           const wig = Math.sin(time * 10);
           footPos[0].y += wig * 0.04;
           footPos[1].y -= wig * 0.04;
-          for (const e2 of eyes) e2.scale.set(0.85, 0.2, 0.5);
+          for (const e2 of eyes) e2.scale.set(EYE_SX, 0.2, EYE_SZ);
         }
         if (deathEvents === 0) {
           deathEvents = 1;
@@ -669,10 +717,11 @@ export const createMascot = (): Mascot => {
     landT = -1;
     prevAction = 'none';
     skin.color.set('#ffffff');
-    limbMat.color.set('#f7a928');
-    footMat.color.set('#f08c22');
-    for (const mm of [skin, limbMat]) mm.emissiveIntensity = ghost ? 0.45 : WARM_I;
-    for (const e of eyes) e.scale.set(0.85, 1.12, 0.5);
+    limbMat.color.set(C_BODY);
+    legMat.color.set(C_LEG);
+    footMat.color.set(C_FOOT);
+    for (const [mm, , e0] of warmMats) mm.emissiveIntensity = ghost ? 0.45 : e0;
+    for (const e of eyes) e.scale.set(EYE_SX, EYE_SY, EYE_SZ);
     shadow.visible = !ghost;
     root.visible = true;
     root.scale.set(1, 1, 1);
@@ -682,19 +731,21 @@ export const createMascot = (): Mascot => {
 
   const setGhost = (on: boolean): void => {
     ghost = on;
-    for (const m of [skin, limbMat, footMat, eyeMat, mouthMat]) {
+    for (const [m, c, e0] of warmMats) {
+      m.emissive.set(on ? '#7fa8ff' : c);
+      m.emissiveIntensity = on ? 0.45 : e0;
+    }
+    for (const m of [skin, limbMat, legMat, footMat, eyeMat, mouthMat]) {
       m.transparent = on;
       m.opacity = on ? 0.5 : 1;
-      const warm = m === skin || m === limbMat;
-      m.emissive.set(on ? '#7fa8ff' : warm ? '#ffb000' : '#000000');
-      m.emissiveIntensity = on ? 0.45 : warm ? WARM_I : 0;
       m.depthWrite = !on;
       m.needsUpdate = true;
     }
-    for (const r of rims) r.color.value.set(on ? '#cfe0ff' : '#ffeaa8');
+    for (const o of inks) o.visible = !on;
+    for (const r of rims) r.color.value.set(on ? '#cfe0ff' : '#fff1b8');
     shineMat.transparent = on;
     shineMat.opacity = on ? 0.5 : 1;
-    cheekMat.opacity = on ? 0.2 : 0.5;
+    cheekMat.opacity = on ? 0.25 : 0.85;
     shadow.visible = !on;
   };
 
@@ -708,6 +759,9 @@ export const createMascot = (): Mascot => {
     },
     nope: () => {
       if (nopeT < 0) nopeT = 0;
+    },
+    brace: () => {
+      if (landT < 0) landT = 0;
     },
     celebrate: (reduced) => {
       danceT = 0;

@@ -209,6 +209,8 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
   }
   window.addEventListener('resize', () => E.resize());
 
+  // Keep Pebble hopping until the maze has actually been drawn (never reveal an empty canvas).
+  await Promise.race([E.whenReady?.() ?? Promise.resolve(), new Promise((r) => setTimeout(r, 6000))]);
   loading.classList.add('leaving');
   setTimeout(() => loading.remove(), 350);
 
@@ -266,6 +268,8 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
       hud.setMuted(synth.isMuted());
       hud.setVisible(true);
       E.startRun(res.bubbles);
+      // the server clock starts with the attempt, so the HUD clock does too (the result time then matches)
+      hud.startTimer();
       E.setInputEnabled(true);
       synth.setAmbient(true);
       synth.duck(false);
