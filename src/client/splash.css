@@ -296,7 +296,7 @@ body {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 0 max(6px, var(--safe-r)) max(12px, var(--safe-b)) max(6px, var(--safe-l));
+  padding: 0 max(6px, var(--safe-r)) max(12px, calc(var(--safe-b) + 4px)) max(6px, var(--safe-l));
 }
 .dock > .medal,
 .dock > .dock-pad {

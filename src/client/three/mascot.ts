@@ -72,7 +72,7 @@ export type Mascot = {
 // ---- proportions (world units) ----
 const BALL_R = 0.37; // the round body
 const BALL_SQ = 0.97; // very slight vertical squash
-const HIP_Y = 0.36; // hip joints / body pivot height
+const HIP_Y = 0.34; // hip joints / body pivot height
 const TORSO_Y = -0.08; // ball bottom relative to hips
 const HEAD_Y = BALL_R * BALL_SQ; // ball centre above the torso origin
 const HIP_X = 0.18; // hips set apart: both legs show under the ball from behind
@@ -448,10 +448,10 @@ export const createMascot = (): Mascot => {
     // Pebble covers ground fast for his size, so each foot is planted only as long as his short
     // legs can reach (L); the rest of the cycle the foot is in the air, kicked up behind him.
     const stride = lerp(2.2, 3.6, runAmt); // units per full cycle (2 steps)
-    const L = lerp(0.42, 0.44, runAmt); // ground covered by a planted foot
+    const L = lerp(0.46, 0.52, runAmt); // ground covered by a planted foot
     const beta = L / stride; // stance fraction per foot
-    const front = L * 0.5;
-    const back = L * 0.5;
+    const front = L * 0.45;
+    const back = L * 0.55;
     const prevPhase = phase;
     phase = (phase + (vu * dt) / stride) % 1;
     // footfalls at phase 0 and 0.5
@@ -479,8 +479,10 @@ export const createMascot = (): Mascot => {
         // swing: the foot keeps going back and up (heel towards his bottom, sole at the camera),
         // then tucks through under the ball and reaches down for the next step
         const s = (p - beta) / (1 - beta);
-        f = hermite(-back, -kickBack, front, -0.45, s);
-        y = Math.sin(Math.pow(s, 0.7) * Math.PI) * lift;
+        // (it lingers behind him while the other foot is planted, then whips through)
+        f = hermite(-back, -kickBack, front, -0.45, Math.pow(s, lerp(1.25, 1.7, runAmt)));
+        // (held up for most of the flight: from behind both feet show under the ball, not one long leg)
+        y = Math.pow(Math.sin(Math.pow(s, 0.8) * Math.PI), lerp(0.8, 0.5, runAmt)) * lift;
         const k = s < 0.25 ? s / 0.25 : (s - 0.25) / 0.75;
         const e = k * k * (3 - 2 * k);
         pitch = s < 0.25 ? lerp(-0.55, -soleFlash, e) : lerp(-soleFlash, 0.3, e);
@@ -494,13 +496,13 @@ export const createMascot = (): Mascot => {
     // highest in the middle of the flight between footfalls
     const u = phase - beta / 2; // 0 = the left foot is right under him
     const stepC = Math.cos(u * Math.PI * 4); // +1 mid-stance, -1 mid-flight
-    const bob = (0.5 - 0.5 * stepC) * lerp(0.05, 0.1, runAmt) * m;
+    const bob = (0.5 - 0.5 * stepC) * lerp(0.05, 0.075, runAmt) * m;
     const accel = dt > 0 ? (v - prevSpeed) / dt : 0;
     prevSpeed = v;
     const idle = 1 - m;
     idleTime = m < 0.05 ? idleTime + dt : 0;
     const settle = Math.min(1, idleTime);
-    hips.position.y = HIP_Y + bob - (0.012 + 0.022 * runAmt) * m;
+    hips.position.y = HIP_Y + bob - (0.03 + 0.025 * runAmt) * m; // he sits into his stride: bent knees, no stilts
     // waddle: his weight shifts over the planted foot and he tips towards it; shoulders counter-rotate
     const sway = Math.cos(u * Math.PI * 2); // +1 on the left foot
     hips.position.x = -sway * lerp(0.034, 0.02, runAmt) * m + Math.sin(idleTime * 0.7) * 0.012 * idle * settle;
@@ -512,7 +514,7 @@ export const createMascot = (): Mascot => {
     // sideways axis so the hands stay beside the ball, flaring out a little on the back swing and
     // folding at the elbow on the way forward. A stiff spring adds follow-through when he stops.
     const sw = spring(armLag, Math.cos((phase - 0.03) * Math.PI * 2) * m, 1500, 46, dt);
-    const amp = lerp(0.62, 0.95, runAmt);
+    const amp = lerp(0.8, 1.12, runAmt);
     const breath = Math.sin(time * 2.4) * 0.022 * idle;
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
@@ -521,8 +523,8 @@ export const createMascot = (): Mascot => {
       if (!arm || !elbow) continue;
       const fwd = side * sw; // +1 = this arm is forward
       arm.rotation.x = fwd * amp + 0.12 * r + Math.sin(time * 2.4 + i * 1.3) * 0.035 * idle;
-      arm.rotation.z = side * (lerp(0.06, 0.2, runAmt) * m + 0.14 * Math.max(0, -fwd) + breath * 2.2);
-      elbow.rotation.x = ELBOW_REST + lerp(0.22, 0.95, runAmt) * m + 0.4 * Math.max(0, fwd);
+      arm.rotation.z = side * (lerp(0.06, 0.2, runAmt) * m + (lerp(0.3, 0.4, runAmt) * Math.max(0, -fwd) - 0.1 * Math.max(0, fwd)) * m + breath * 2.2);
+      elbow.rotation.x = ELBOW_REST + lerp(0.22, 0.95, runAmt) * m + 0.7 * Math.max(0, fwd) * m;
     }
     // idle: breathing + an occasional look around (he turns far enough to show his cheek from behind)
     torso.scale.set(1 - breath * 0.5, 1 + breath, 1 - breath * 0.5);
@@ -533,14 +535,15 @@ export const createMascot = (): Mascot => {
       const a = clamp((Math.abs(g) - 0.15) / 0.55, 0, 1);
       glance = Math.sign(g) * a * a * (3 - 2 * a) * Math.min(1, gt * 1.5) * (1 - greetK);
     }
-    head.rotation.y = glance * 0.72;
-    torso.rotation.y += glance * 0.3;
+    head.rotation.y = glance * 0.8;
+    torso.rotation.y += glance * 0.55;
+    hips.rotation.z += glance * 0.05;
     // secondary: head lags behind accelerations, the ball squashes on each footfall and
     // stretches in flight, and wobbles when he sets off or stops
     const hp = spring(headPitch, clamp(accel * 0.02, -0.25, 0.25) + 0.06 * r, 170, 13, dt);
     head.rotation.x = hp + stepC * 0.025 * m;
     head.rotation.z = spring(headRoll, -hips.rotation.z * 0.6, 150, 12, dt);
-    const j = spring(jiggle, clamp(accel * 0.003, -0.1, 0.1), 260, 9, dt) - stepC * lerp(0.028, 0.065, runAmt) * m;
+    const j = spring(jiggle, clamp(accel * 0.003, -0.07, 0.07), 260, 9, dt) - stepC * lerp(0.028, 0.065, runAmt) * m;
     torso.scale.y *= 1 + j;
     torso.scale.x *= 1 - j * 0.5;
     torso.scale.z *= 1 - j * 0.5;
@@ -580,7 +583,7 @@ export const createMascot = (): Mascot => {
         const k = Math.sin((u / 0.1) * Math.PI * 0.5);
         air = k;
         hips.position.y -= 0.09 * k;
-        torso.scale.set(torso.scale.x * (1 + 0.1 * k), torso.scale.y * (1 - 0.14 * k), torso.scale.z * (1 + 0.1 * k));
+        torso.scale.set(torso.scale.x * (1 + 0.1 * k), torso.scale.y * (1 - 0.1 * k), torso.scale.z * (1 + 0.1 * k));
         for (let i = 0; i < 2; i++) {
           const side = i === 0 ? -1 : 1;
           const arm = arms[i];
@@ -702,7 +705,7 @@ export const createMascot = (): Mascot => {
       landT += dt;
       const k = Math.sin(clamp(landT / 0.22, 0, 1) * Math.PI);
       hips.position.y -= 0.06 * k;
-      torso.scale.set(torso.scale.x * (1 + 0.1 * k), torso.scale.y * (1 - 0.15 * k), torso.scale.z * (1 + 0.1 * k));
+      torso.scale.set(torso.scale.x * (1 + 0.08 * k), torso.scale.y * (1 - 0.12 * k), torso.scale.z * (1 + 0.08 * k));
       head.rotation.x += 0.15 * k;
       // arms pop out for balance
       for (let i = 0; i < 2; i++) {

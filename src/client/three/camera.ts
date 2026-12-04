@@ -2,7 +2,7 @@
 // action side-angles, ghost glides and a top-down overview blend.
 import { PerspectiveCamera, Vector3 } from 'three';
 import type { Grid } from '../engine/grid';
-import { CELL, clamp, damp, easeInOut, lerp, wrapAngle } from './constants';
+import { CELL, clamp, damp, easeInOut, lerp, smoothstep, wrapAngle } from './constants';
 
 export type FollowInput = {
   x: number;
@@ -41,8 +41,10 @@ export type CameraRig = {
   clearOverview: () => void;
   isOverview: () => boolean;
   overviewWeight: () => number;
+  /** The lens for open corridors (vertical field of view, degrees); the rig widens it a little when squeezed. */
+  setLens: (fov: number) => void;
   /** Current distance behind the target and downward pitch (radians) of the follow shot (tests). */
-  debug: () => { dist: number; pitch: number; height: number };
+  debug: () => { dist: number; pitch: number; height: number; fov: number };
 };
 
 export const BACK = 4.0;
@@ -53,11 +55,20 @@ const DEG = Math.PI / 180;
 /** Downward tilt of the open-corridor follow shot. */
 const PITCH_OPEN = 7 * DEG;
 /** Never tilt further down than this... */
-const PITCH_MAX = 31 * DEG;
+const PITCH_MAX = 37 * DEG;
 /** ...and always keep the horizon this far inside the top of the frame (never a shot of the grass). */
 const HORIZON_MARGIN = 6 * DEG;
 /** Pebble's body centre sits at most this fraction of the half-frame below the middle. */
 const FRAME_K = 0.55;
+/** ...a little lower on wide screens and when the camera is squeezed in close. */
+const FRAME_K_WIDE = 0.64;
+const FRAME_K_CLOSE = 0.72;
+/** Wide (landscape) views ride higher, so the corridor opens up and the sky shows over the walls. */
+const CAM_HEIGHT_WIDE = 3.1;
+/** Squeezed against a wall (dead end, corner): crane up by up to this much and widen the lens. */
+const CLOSE_RAISE = 1.6;
+const CLOSE_FOV = 12;
+const CLOSE_FOV_WIDE = 16;
 /** The camera never comes closer to Pebble than this (it would be inside his head). */
 const MIN_DIST = 0.95;
 const FRONT_MAX = 6.4;
@@ -75,6 +86,8 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   let pitchS = PITCH_OPEN;
   let heightS = CAM_HEIGHT;
   let aimS = 0;
+  let closeS = 0;
+  let baseFov = camera.fov;
   let wasScripted = false;
   let shakeAmt = 0;
   let shakeT = 0;
@@ -150,8 +163,19 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     const maxD = inp.noClip ? want : clampDist(inp.x, inp.z, bx, bz, grid, want);
     if (instant) dist = maxD;
     else if (maxD < dist) dist += (maxD - dist) * damp(22, dt);
-    else dist += (maxD - dist) * damp(3.5, dt);
+    else dist += (maxD - dist) * damp(4.5, dt);
     const close = clamp((want - dist) / want, 0, 1);
+    // squeezed in close: widen the lens a little so Pebble does not balloon (eased, never in the hero shot)
+    const closeT = scripted ? 0 : close * (1 - he);
+    closeS = instant ? closeT : closeS + (closeT - closeS) * damp(closeT > closeS ? 20 : 4, dt);
+    const wide = clamp((camera.aspect - 1) / 0.6, 0, 1);
+    // (only when really squeezed: a little less room than usual, as at the start gate, changes nothing)
+    const closeE = smoothstep(0.42, 0.85, closeS);
+    const fov = baseFov + lerp(CLOSE_FOV, CLOSE_FOV_WIDE, wide) * closeE;
+    if (Math.abs(camera.fov - fov) > 0.01) {
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+    }
     // free run ahead of Pebble along his own heading: when a wall is close in front, tip the
     // camera down a little onto the junction floor (side openings stay visible)
     let front = FRONT_MAX;
@@ -218,16 +242,22 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     const d = Math.max(MIN_DIST, dist);
     const bodyY = 0.5 + inp.hop * 0.5;
     const hop = inp.hop * 0.35;
-    let hc = CAM_HEIGHT + hop + Math.max(wallK * 0.55, peekK * 0.6) * (1 - close);
+    const frameK = lerp(lerp(FRAME_K, FRAME_K_WIDE, wide), FRAME_K_CLOSE, closeE);
+    // squeezed (a wall right behind him): crane up and look down over him instead of zooming in
+    let hc =
+      lerp(CAM_HEIGHT, CAM_HEIGHT_WIDE, wide * (1 - closeS)) +
+      hop +
+      Math.max(wallK * 0.55, peekK * 0.6) * (1 - close) +
+      CLOSE_RAISE * closeE;
     // tilt wanted by the situation: a wall / a trap ahead tips the view down a little
     let pitch = PITCH_OPEN + Math.max(wallK * 9 * DEG, peekK * 9 * DEG);
     // tilt needed to keep Pebble in frame from this close
-    const need = Math.atan2(hc - bodyY, d) - halfFov * FRAME_K;
+    const need = Math.atan2(hc - bodyY, d) - halfFov * frameK;
     if (need > pitch) pitch = need;
     if (pitch > cap) {
       pitch = cap;
       // too steep: come down instead (never below his head)
-      hc = Math.max(1.25 + hop, Math.min(hc, bodyY + d * Math.tan(cap + halfFov * FRAME_K)));
+      hc = Math.max(1.25 + hop, Math.min(hc, bodyY + d * Math.tan(cap + halfFov * frameK)));
     }
     if (instant) {
       pitchS = pitch;
@@ -235,7 +265,7 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     } else {
       // tip down / come down quickly when the walls close in (Pebble must not slip out of frame), relax slowly
       pitchS += (pitch - pitchS) * damp(pitch > pitchS ? 18 : 6, dt);
-      heightS += (hc - heightS) * damp(hc < heightS ? 18 : 6, dt);
+      heightS += (hc - heightS) * damp(hc < heightS ? 18 : lerp(6, 16, closeE), dt);
     }
     const camY = lerp(heightS, HERO_H + hop, he) + inp.lift;
     pos.set(inp.x + bx * d + rx * sh, camY, inp.z + bz * d + rz * sh);
@@ -297,7 +327,7 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     overview: (size, aspect) => {
       const c = ((size - 1) * CELL) / 2;
       const half = (size * CELL) / 2 + 0.8;
-      const t = Math.tan((camera.fov * Math.PI) / 360);
+      const t = Math.tan((baseFov * Math.PI) / 360);
       const h = Math.max(half / t, half / (t * Math.max(0.3, aspect))) + 3.4;
       ovPos.set(c, h, c + h * 0.28);
       ovLook.set(c, 0, c);
@@ -315,6 +345,9 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     },
     isOverview: () => ovW > 0.01,
     overviewWeight: () => easeInOut(ovW),
-    debug: () => ({ dist, pitch: pitchS, height: heightS }),
+    setLens: (fov) => {
+      baseFov = fov;
+    },
+    debug: () => ({ dist, pitch: pitchS, height: heightS, fov: camera.fov }),
   };
 };
