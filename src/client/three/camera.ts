@@ -17,6 +17,18 @@ export type FollowInput = {
   /** Desired distance behind (units) and look-ahead (units) — defaults BACK / LOOK_AHEAD. */
   back?: number;
   lookAhead?: number;
+  /** 0..1: hero shot — the camera orbits round to Pebble's front (ready screen), 0 = follow cam. */
+  hero?: number;
+  /**
+   * Yaw that puts the camera where Pebble has just been (a point a few units back along his trail).
+   * Round a corner the camera then stays in the corridor he came from and swings in behind him,
+   * instead of being squashed against the corner wall. Undefined = sit behind his heading.
+   */
+  trailYaw?: number | undefined;
+  /** Scripted shot (escape celebration): no wall-avoidance tilt. */
+  cine?: boolean;
+  /** 0..1: a trap is coming up — lift and tip the camera so it shows over Pebble's head. */
+  peek?: number;
 };
 
 export type CameraRig = {
@@ -31,10 +43,13 @@ export type CameraRig = {
   overviewWeight: () => number;
 };
 
-export const BACK = 3.9;
-const HEIGHT = 2.05;
-const LOOK_AHEAD = 3.6;
-const LOOK_Y = 0.85;
+export const BACK = 3.8;
+const HEIGHT = 1.95;
+const LOOK_AHEAD = 4.2;
+const LOOK_Y = 1.0;
+const FRONT_MAX = 6;
+const HERO_BACK = 2.5;
+const HERO_H = 1.0;
 /** Over-the-shoulder lateral offset (units, to the right). */
 const SHOULDER = 0.3;
 
@@ -42,6 +57,8 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   let yaw = 0;
   let dist = BACK;
   let sideK = 0;
+  let wallK = 0;
+  let peekK = 0;
   let shakeAmt = 0;
   let shakeT = 0;
   const pos = new Vector3();
@@ -59,7 +76,9 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     if (!grid) return want;
     const step = 0.06;
     for (let d = 0.3; d <= want; d += step) {
-      if (!grid.pointFree(x + bx * d, z + bz * d, 0.18)) return Math.max(0.35, d - step);
+      // near Pebble the ray only has to clear the wall; further out it must leave room for his body
+      // (so a corner post never slices him in half)
+      if (!grid.pointFree(x + bx * d, z + bz * d, d < 0.9 ? 0.18 : 0.3)) return Math.max(0.35, d - step);
     }
     return want;
   };
@@ -67,33 +86,55 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   const compute = (dt: number, inp: FollowInput, grid: Grid | null, reduced: boolean, instant: boolean): void => {
     const sideTarget = inp.side * (reduced ? 0.12 : 0.42);
     sideK = instant ? sideTarget : sideK + (sideTarget - sideK) * damp(5, dt);
-    const yawTarget = inp.yaw + sideK;
-    yaw = instant ? yawTarget : yaw + wrapAngle(yawTarget - yaw) * damp(5.5, dt);
+    const he = easeInOut(clamp(inp.hero ?? 0, 0, 1));
+    const follow = inp.trailYaw ?? inp.yaw;
+    const yawTarget = (he > 0 ? inp.yaw : follow) + sideK + Math.PI * he;
+    yaw = instant || he > 0 ? yawTarget : yaw + wrapAngle(yawTarget - yaw) * damp(inp.trailYaw === undefined ? 5.5 : 8, dt);
     const bx = Math.sin(yaw);
     const bz = Math.cos(yaw);
-    const want = inp.back ?? BACK;
+    const want = lerp(inp.back ?? BACK, HERO_BACK, he);
     const ahead = inp.lookAhead ?? LOOK_AHEAD;
     const maxD = inp.noClip ? want : clampDist(inp.x, inp.z, bx, bz, grid, want);
     if (instant) dist = maxD;
     else if (maxD < dist) dist += (maxD - dist) * damp(22, dt);
     else dist += (maxD - dist) * damp(3.5, dt);
     const close = clamp((want - dist) / want, 0, 1);
-    // crane up when the walls push the camera in, so Pebble stays small and the path stays visible
-    const raise = close * 3.0;
+    // free run ahead of Pebble along his own heading: when a wall is close in front, tip the
+    // camera down onto the junction floor (side openings stay visible) instead of staring at concrete
+    let front = FRONT_MAX;
+    if (grid && !inp.noClip) {
+      const fx = -Math.sin(inp.yaw);
+      const fz = -Math.cos(inp.yaw);
+      for (let d = 0.3; d < FRONT_MAX; d += 0.15) {
+        if (!grid.pointFree(inp.x + fx * d, inp.z + fz * d, 0.05)) {
+          front = d;
+          break;
+        }
+      }
+    }
+    const wallTarget = inp.noClip || inp.cine ? 0 : clamp(1 - (front - 1.2) / 2.4, 0, 1);
+    wallK = instant ? wallTarget : wallK + (wallTarget - wallK) * damp(4, dt);
+    const peekTarget = clamp(inp.peek ?? 0, 0, 1);
+    peekK = instant ? peekTarget : peekK + (peekTarget - peekK) * damp(3.2, dt);
+    // crane up a little when the walls push the camera in: Pebble sits at the bottom of the frame
+    // and the view still runs down the corridor (never a top-down shot of his head)
+    const raise = (close * 2.0 + Math.max(wallK * 0.85, peekK * 0.75) * (1 - close)) * (1 - he);
     // over-the-shoulder: shift right (fades out when cramped / in side views)
     const rx = Math.cos(yaw);
     const rz = -Math.sin(yaw);
-    let sh = SHOULDER * (1 - close) * (1 - Math.abs(sideK) * 1.5);
+    const behind = Math.max(0, Math.cos(wrapAngle(yaw - inp.yaw)));
+    let sh = SHOULDER * (1 - close) * (1 - Math.abs(sideK) * 1.5) * (1 - he) * behind * behind;
     if (grid && !inp.noClip && sh > 0) {
       while (sh > 0.02 && !grid.pointFree(inp.x + bx * dist + rx * sh, inp.z + bz * dist + rz * sh, 0.18)) sh -= 0.04;
     }
     sh = Math.max(0, sh);
-    pos.set(inp.x + bx * dist + rx * sh, HEIGHT + inp.hop * 0.35 + raise + inp.lift, inp.z + bz * dist + rz * sh);
-    const ahead2 = ahead * (1 - close * 0.6);
+    pos.set(inp.x + bx * dist + rx * sh, lerp(HEIGHT, HERO_H, he) + inp.hop * 0.35 + raise + inp.lift, inp.z + bz * dist + rz * sh);
+    const open2 = (1 - close) * (1 - close);
+    const ahead2 = Math.min(ahead * open2 + 0.3, lerp(ahead, Math.max(0.6, front - 0.3), wallK)) * (1 - he);
     // look ahead mostly along the mascot's own heading (leads into turns)
     look.set(
       inp.x - (bx * 0.4 + Math.sin(inp.yaw) * 0.6) * ahead2 + rx * sh * 0.5,
-      LOOK_Y + inp.hop * 0.5 - close * 0.4,
+      lerp(lerp(LOOK_Y, 0.7, Math.max(close, wallK * 0.8, peekK * 0.9)), 0.66, he) + inp.hop * 0.5,
       inp.z - (bz * 0.4 + Math.cos(inp.yaw) * 0.6) * ahead2 + rz * sh * 0.5,
     );
     if (instant) lookS.copy(look);

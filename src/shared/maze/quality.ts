@@ -8,6 +8,8 @@ export type QualityMaze = {
   size: number;
   open: readonly number[];
   start: { x: number; y: number };
+  /** Facing at the entrance (optional: layouts without it skip the opening-corridor rule). */
+  startDir?: Dir;
   exit: { x: number; y: number };
   traps: readonly { id: number; x: number; y: number }[];
 };
@@ -40,6 +42,11 @@ export type MazeMetrics = {
   trapsStraight2: number;
   /** Traps not sitting in a straight corridor cell (must be 0). */
   trapsNotInCorridor: number;
+  /**
+   * Cells you can walk in a straight line from the entrance in `startDir` before a wall (the first
+   * thing a player sees is this corridor). Infinity when the maze carries no `startDir`.
+   */
+  startRun: number;
 };
 
 export type QualityLimits = {
@@ -58,6 +65,8 @@ export type QualityLimits = {
   minTrapDistance: number;
   /** No trap in the first cells. */
   minStartDistance: number;
+  /** The opening corridor (straight run from the entrance in `startDir`) is at least this long. */
+  minStartRun: number;
 };
 
 export type MazeQuality = {
@@ -106,6 +115,7 @@ export const qualityLimits = (size: number = GRID_SIZE): QualityLimits => {
     maxTrapGap: Math.max(8, Math.round(DAILY.maxTrapGap * side)),
     minTrapDistance: 3,
     minStartDistance: 3,
+    minStartRun: Math.min(3, size - 1),
   };
 };
 
@@ -172,6 +182,25 @@ export const straightApproach = (
     return n;
   };
   return [run(dirs[0]), run(dirs[1])];
+};
+
+/** Open cells in a straight line from (x, y) towards `d` before the first wall. */
+export const straightRun = (
+  m: { size: number; open: readonly number[] },
+  x: number,
+  y: number,
+  d: Dir
+): number => {
+  let n = 0;
+  let cx = x;
+  let cy = y;
+  while (n < m.size && ((m.open[idxOf(m.size, cx, cy)] ?? 0) & (1 << d)) !== 0) {
+    cx += DX[d] ?? 0;
+    cy += DY[d] ?? 0;
+    if (cx < 0 || cy < 0 || cx >= m.size || cy >= m.size) break;
+    n++;
+  }
+  return n;
 };
 
 /** The cells (indices) of one shortest start -> exit route, start first. */
@@ -266,6 +295,10 @@ export const measureMaze = (m: QualityMaze): MazeMetrics => {
     trapsStraight1,
     trapsStraight2,
     trapsNotInCorridor,
+    startRun:
+      m.startDir === undefined
+        ? Infinity
+        : straightRun(m, m.start.x, m.start.y, m.startDir),
   };
 };
 
@@ -331,7 +364,13 @@ export const scoreMaze = (
     `trap within ${metrics.minStartDistance} steps of the entrance`
   );
 
+  hard(
+    metrics.startRun >= limits.minStartRun,
+    `opening corridor only ${metrics.startRun} cells long`
+  );
+
   // Soft preferences (only steer the choice among candidates).
+  if (metrics.startRun < limits.minStartRun + 1) penalty += 1;
   penalty += 2 * (n - metrics.trapsStraight2);
   penalty += (limits.maxTraps - n) / 2;
   if (metrics.trapsOnPath > 1) {

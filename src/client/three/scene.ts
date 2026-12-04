@@ -4,7 +4,7 @@
 //       -> colour grade (lift/gamma/gain, split-tone, saturation, vignette, grain) -> FXAA.
 // Quality is adaptive: tier 2 = full, 1 = no bloom, 0 = no post + lower pixel ratio.
 import {
-  ACESFilmicToneMapping,
+  NeutralToneMapping,
   BackSide,
   Color,
   DirectionalLight,
@@ -53,7 +53,7 @@ export const CONCRETE_GARDEN: Palette = {
   sunGlow: '#fff3da',
   fog: '#c9d8e4',
   hemiSky: '#bcd6f5',
-  hemiGround: '#5d7a3a',
+  hemiGround: '#6f805a',
   sun: '#fff1dc',
 };
 
@@ -68,12 +68,12 @@ export const GHOST: Palette = {
   sun: '#e2ecff',
 };
 
-export const FOG_NEAR = 9;
-export const FOG_FAR = 30;
+export const FOG_NEAR = 11;
+export const FOG_FAR = 36;
 /** Direction the sun light comes from (normalised in code). */
-const SUN_DIR = new Vector3(-0.12, 0.97, 0.17).normalize();
-const SUN_INTENSITY = 3.0;
-const HEMI_INTENSITY = 0.75;
+const SUN_DIR = new Vector3(-0.27, 0.925, 0.27).normalize();
+const SUN_INTENSITY = 3.3;
+const HEMI_INTENSITY = 1.0;
 
 export type SceneKit = {
   renderer: WebGLRenderer;
@@ -197,8 +197,8 @@ const GradeShader = {
 export const createSceneKit = (container: HTMLElement): SceneKit => {
   const renderer = new WebGLRenderer({ antialias: false, powerPreference: 'high-performance', alpha: false, stencil: false });
   renderer.outputColorSpace = SRGBColorSpace;
-  renderer.toneMapping = ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.92;
+  renderer.toneMapping = NeutralToneMapping;
+  renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFShadowMap;
   const canvas = renderer.domElement;

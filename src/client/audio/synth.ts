@@ -290,7 +290,7 @@ export const createSynth = (startMuted: boolean): Synth => {
       if (muted || !c || c.ac.state !== 'running') return;
       const t = c.ac.currentTime + 0.005;
       if (sfx === 'step') {
-        if (t - lastStep < 0.12) return;
+        if (t - lastStep < 0.085) return;
         lastStep = t;
       }
       try {

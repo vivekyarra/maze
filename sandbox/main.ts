@@ -36,6 +36,7 @@ const bubbles: Bubble[] = full.traps.map((t, i) => {
 });
 
 let mode: MoveMode = 'stop';
+performance.mark('sb-create');
 const engine = createEngine(stage, {
   resolveTrap: (trapId, action) =>
     new Promise((res) => {
@@ -73,8 +74,11 @@ const engine = createEngine(stage, {
   },
   onPauseRequest: () => note('pause request'),
 });
+performance.mark('sb-load');
 engine.load(maze);
-engine.startRun(bubbles);
+performance.mark('sb-loaded');
+void engine.whenReady?.().then(() => performance.mark('sb-ready'));
+if (!params.has('ready')) engine.startRun(bubbles);
 mapHost.appendChild(engine.getMiniMap());
 // like the real UI: the minimap is only shown in ghost mode
 const showMap = (on: boolean): void => {

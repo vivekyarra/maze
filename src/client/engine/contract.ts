@@ -56,6 +56,11 @@ export type EngineCallbacks = {
 export type Engine = {
   /** Build the 3D maze. Call once per maze. */
   load: (maze: RunnerMaze) => void;
+  /**
+   * Resolves once the loaded maze has been drawn for the first time (shaders are compiled off the
+   * main thread where the browser allows it). Optional: engines without it are ready after `load`.
+   */
+  whenReady?: () => Promise<void>;
   /** Reset the mascot to the entrance and show these bubbles over the traps. */
   startRun: (bubbles: Bubble[]) => void;
   /** Flip a trap's bubble to its 😇/😈 verdict (after resolveTrap). */

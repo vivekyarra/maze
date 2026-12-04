@@ -71,6 +71,8 @@ const username = ((): string => {
 
 const day = new Date().toISOString().slice(0, 10);
 const postId = `t3_web${day.replaceAll('-', '')}`;
+// Date-stamped so the ready banner shows today's date, like the real daily post.
+const MAZE_ID = `webday-${day}`;
 
 const reddit: RedditPort = {
   submitPost: async () => ({ id: postId, url: location.href }),
@@ -83,9 +85,9 @@ const reddit: RedditPort = {
 const { game, posts } = createServices(store, reddit);
 
 const ready = (async (): Promise<void> => {
-  const flag = `web:seeded:${day}`;
+  const flag = `web:seeded2:${day}`;
   if ((await store.get(flag)) !== undefined) return;
-  const maze = await game.mazes.createDemoMaze({ id: `web-${day}`, seed: `trust-me-web-${day}` });
+  const maze = await game.mazes.createDemoMaze({ id: MAZE_ID, seed: `trust-me-web-${day}`, day });
   await game.mazes.linkPost(maze.id, postId);
   // A handful of pretend ghosts so bubbles exist on day one (about half of them lie).
   const rng = new Rng(`web-ghosts-${day}`);
@@ -111,7 +113,7 @@ app.route(
     reddit,
     request: () => ({
       postId,
-      mazeIdHint: `web-${day}`,
+      mazeIdHint: MAZE_ID,
       username,
       userId: undefined,
       subredditName: SUBREDDIT,
