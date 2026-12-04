@@ -8,7 +8,12 @@ export type Title = { username: string; count: number };
 export type Titles = { saviour: Title | null; conArtist: Title | null };
 export type MazeStats = { entered: number; escaped: number; deaths: number };
 
-export type LeaderRow = { rank: number; username: string; ms: number; livesUsed: number };
+export type LeaderRow = {
+  rank: number;
+  username: string;
+  ms: number;
+  livesUsed: number;
+};
 
 export type InitResponse = {
   status: 'ok';
@@ -110,10 +115,20 @@ export type GhostMazeResponse = {
 };
 
 export type GhostCommentRequest = { trapId: number; claim: TrapType };
-export type GhostCommentResponse = { status: 'ok'; trapId: number; done: number[] };
+export type GhostCommentResponse = {
+  status: 'ok';
+  trapId: number;
+  done: number[];
+};
 
 export type ShareRequest = { text: string };
 export type SimpleOk = { status: 'ok' };
+/** Additive superset of SimpleOk returned by /abort. */
+export type AbortResponse = SimpleOk & {
+  /** true when the life of this attempt was given back (no trap had been resolved yet) */
+  refunded: boolean;
+  livesUsed: number;
+};
 
 /**
  * Endpoints (all JSON; the maze is resolved from context.postId on the server):
@@ -121,7 +136,7 @@ export type SimpleOk = { status: 'ok' };
  *   POST /api/attempt/start             -> StartAttemptResponse  (consumes a life)
  *   POST /api/attempt/:id/trap          TrapRequest -> TrapResponse
  *   POST /api/attempt/:id/finish        FinishRequest -> FinishResponse
- *   POST /api/attempt/:id/abort         -> SimpleOk  (network failure: refund if no trap resolved yet)
+ *   POST /api/attempt/:id/abort         -> AbortResponse (a SimpleOk; network failure: refund if no trap resolved yet)
  *   GET  /api/leaderboard               -> LeaderboardResponse
  *   GET  /api/ghost/maze                -> GhostMazeResponse (0 lives left only)
  *   POST /api/ghost/comment             GhostCommentRequest -> GhostCommentResponse

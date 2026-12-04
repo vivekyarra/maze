@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "noEmit": true,
+    "types": ["node"],
+    "exactOptionalPropertyTypes": false,
+    "module": "ESNext",
+    "target": "ES2022"
+  },
+  "include": ["./local-server.ts", "../src/server/**/*", "../src/shared/**/*"]
+}
