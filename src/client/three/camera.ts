@@ -227,9 +227,11 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     }
     const camY = lerp(heightS, HERO_H + hop, he) + inp.lift;
     pos.set(inp.x + bx * d + rx * sh, camY, inp.z + bz * d + rz * sh);
-    // aim mostly along the mascot's own heading (leads into turns), a little along the camera's
-    const ax = -(bx * 0.4 + Math.sin(inp.yaw) * 0.6);
-    const az = -(bz * 0.4 + Math.cos(inp.yaw) * 0.6);
+    // aim at a point a little ahead of Pebble on his own heading: he stays in frame through
+    // corners (the camera is still back in the corridor he came from) and the view leads into turns
+    const lead = Math.min(ahead * (1 - close) * (1 - close) * 0.6 + 0.5, Math.max(0.5, front - 0.4));
+    const ax = inp.x - Math.sin(inp.yaw) * lead + rx * sh * 0.5 - pos.x;
+    const az = inp.z - Math.cos(inp.yaw) * lead + rz * sh * 0.5 - pos.z;
     const aim = Math.atan2(ax, az);
     aimS = instant ? aim : aimS + wrapAngle(aim - aimS) * damp(12, dt);
     const reach = 6;
