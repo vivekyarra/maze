@@ -1,8 +1,9 @@
 // Third-person follow camera with wall clamping, eased yaw (side views in turns),
 // action side-angles, ghost glides and a top-down overview blend.
 import { PerspectiveCamera, Vector3 } from 'three';
+import type { Dir } from '../../shared/maze/types';
 import type { Grid } from '../engine/grid';
-import { CELL, clamp, damp, easeInOut, lerp, smoothstep, wrapAngle } from './constants';
+import { CELL, WALL_H, WALL_T, clamp, damp, dirX, dirZ, easeInOut, lerp, smoothstep, wrapAngle } from './constants';
 
 export type FollowInput = {
   x: number;
@@ -29,7 +30,19 @@ export type FollowInput = {
   cine?: boolean;
   /** 0..1: a trap is coming up — lift and tip the camera so it shows over Pebble's head. */
   peek?: number;
+  /** Pebble is on the move (a squeezed camera then arcs over him instead of settling in close). */
+  moving?: boolean;
+  /** Yaw of the heading he is turning to (the eased `yaw` is still on its way there). Default: yaw. */
+  heading?: number;
 };
+
+/**
+ * The one wall slab the camera is looking through (Pebble has his back to it): its centre, its
+ * direction and how far it has dissolved (0 = solid, 1 = gone).
+ */
+export type GhostWall = { x: number; z: number; alongX: boolean; k: number };
+/** May the camera pass the wall on side d of cell (cx, cy)? (never past arches or into a trap) */
+export type Passable = (cx: number, cy: number, d: Dir) => boolean;
 
 export type CameraRig = {
   update: (dt: number, input: FollowInput, grid: Grid | null, reduced: boolean) => void;
@@ -44,7 +57,11 @@ export type CameraRig = {
   /** The lens for open corridors (vertical field of view, degrees); the rig widens it a little when squeezed. */
   setLens: (fov: number) => void;
   /** Current distance behind the target and downward pitch (radians) of the follow shot (tests). */
-  debug: () => { dist: number; pitch: number; height: number; fov: number };
+  debug: () => { dist: number; pitch: number; height: number; fov: number; ghost: number; gx: number; gz: number; gax: boolean };
+  /** Which wall slabs may dissolve to let the camera back off through them (null = none). */
+  setPassable: (fn: Passable | null) => void;
+  /** The slab to dissolve this frame (one shared object; k = 0 when none). */
+  ghost: () => GhostWall;
 };
 
 export const BACK = 4.0;
@@ -78,12 +95,40 @@ const MIN_DIST = 0.95;
 /** Swinging round a corner the line of sight keeps this far off the corner post (Pebble's whole body stays in view). */
 const SWING_CLEAR = 0.4;
 /** ...and never comes closer to it than this. */
-const SWING_MIN = 0.3;
+const SWING_MIN = 0.34;
 const FRONT_MAX = 6.4;
 const HERO_BACK = 2.5;
 const HERO_H = 1.0;
 /** Over-the-shoulder lateral offset (units, to the right). */
 const SHOULDER = 0.3;
+/**
+ * Pebble has a wall this close behind him (and the cell beyond is clear): the slab dissolves and the
+ * camera backs off through it, instead of squeezing in on him.
+ */
+const GHOST_ENGAGE = 2.3;
+/** Seconds for the slab to dissolve / to come back. */
+const GHOST_OUT = 0.14;
+const GHOST_IN = 0.3;
+/** Margin the camera keeps to walls (the same as clampDist far from Pebble). */
+const CAM_CLEAR = 0.21;
+/** How far outside an outer wall the camera may back off (tall / wide screens). */
+const OUT_MAX = 1.3;
+const OUT_MAX_WIDE = 2.6;
+/**
+ * Swinging past a side wall (turning round in a dead end): the camera rides up the wall and over
+ * Pebble, keeping about this far from him in 3D (tall / wide screens), so he stays the same size.
+ */
+const ARC_DIST = 3.8;
+const ARC_DIST_WIDE = 4.1;
+/** ...but never higher than this (it stays below the wall tops: no peeking over the maze). */
+const ARC_TOP = WALL_H - 0.55;
+/** The arc only takes over when the camera has less room than this (more than any running corner leaves it). */
+const ARC_FRAME_K = 0.4;
+const ARC_FROM = 3.0;
+const ARC_FULL = 2.2;
+
+/** Pebble's half-width, arms out. */
+const BODY_R = 0.45;
 
 export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   let yaw = 0;
@@ -96,6 +141,13 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   let aimS = 0;
   let closeS = 0;
   let pushS = 0;
+  let arcK = 0;
+  let passable: Passable | null = null;
+  // the slab the camera looks through
+  const ghost: GhostWall = { x: 0, z: 0, alongX: true, k: 0 };
+  let gSel = false;
+  let gOn = false;
+  let outMax = OUT_MAX;
   let baseFov = camera.fov;
   let wasScripted = false;
   let shakeAmt = 0;
@@ -111,25 +163,52 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   const ovPos = new Vector3();
   const ovLook = new Vector3();
 
-  const clampDist = (x: number, z: number, bx: number, bz: number, grid: Grid | null, want: number, far = 0.21): number => {
+  /** Inside the dissolving slab (clear of the posts at its ends), or out on the meadow beyond an outer one? */
+  const inGhost = (px: number, pz: number, margin: number, size: number): boolean => {
+    const a = Math.abs(ghost.alongX ? px - ghost.x : pz - ghost.z);
+    const p = Math.abs(ghost.alongX ? pz - ghost.z : px - ghost.x);
+    const lim = WALL_T / 2 + margin;
+    if (p <= lim + 0.001 && a < CELL / 2 - lim) return true;
+    // (nothing stands outside the maze: clear once off the outer wall, as far out as the bare
+    // meadow there stays below the bottom of the picture)
+    const lo = -CELL / 2;
+    const hi = (size - 0.5) * CELL;
+    const out = Math.max(lo - px, px - hi, lo - pz, pz - hi);
+    return out >= lim && out <= outMax;
+  };
+
+  /** `through`: the selected slab does not count as a wall. */
+  const clampDist = (x: number, z: number, bx: number, bz: number, grid: Grid | null, want: number, far = CAM_CLEAR, through = false): number => {
     if (!grid) return want;
     const step = 0.06;
     for (let d = 0.3; d <= want; d += step) {
       // near Pebble the ray only has to clear the wall; further out it must leave room for his body
       // (so a corner post never slices him in half)
-      if (!grid.pointFree(x + bx * d, z + bz * d, d < 0.9 ? 0.18 : far)) return Math.max(0.35, d - step);
+      const m = d < 0.9 ? 0.18 : far;
+      const px = x + bx * d;
+      const pz = z + bz * d;
+      if (!grid.pointFree(px, pz, m) && !(through && inGhost(px, pz, m, grid.size))) return Math.max(0.35, d - step);
     }
     return want;
+  };
+
+  /** 1 when the ray crosses the selected slab through the middle of the opening, 0 at the posts. */
+  const ghostFunnel = (x: number, z: number, bx: number, bz: number): number => {
+    const bp = ghost.alongX ? bz : bx;
+    const t = ((ghost.alongX ? ghost.z - z : ghost.x - x) || 0) / (Math.abs(bp) < 1e-4 ? 1e-4 : bp);
+    if (t <= 0) return 0;
+    const a = Math.abs(ghost.alongX ? x + bx * t - ghost.x : z + bz * t - ghost.z);
+    return 1 - smoothstep(0.4, 1, a / (CELL / 2 - WALL_T / 2 - CAM_CLEAR));
   };
 
   /**
    * The yaw to sit at: the wanted one, or (when a wall or corner post squeezes that ray to almost
    * nothing) the nearest direction that leaves room for the camera behind Pebble.
    */
-  const roomyYaw = (x: number, z: number, want: number, grid: Grid | null, need: number): number => {
+  const roomyYaw = (x: number, z: number, want: number, grid: Grid | null, need: number, through: boolean): number => {
     if (!grid) return want;
     let best = want;
-    let bestD = clampDist(x, z, Math.sin(want), Math.cos(want), grid, need);
+    let bestD = clampDist(x, z, Math.sin(want), Math.cos(want), grid, need, CAM_CLEAR, through);
     if (bestD >= need - 0.07) return want;
     for (let i = 1; i <= 6; i++) {
       for (let sgn = -1; sgn <= 1; sgn += 2) {
@@ -146,14 +225,51 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   };
 
   const compute = (dt: number, inp: FollowInput, grid: Grid | null, reduced: boolean, instant: boolean): void => {
+    const wide = clamp((camera.aspect - 1) / 0.6, 0, 1);
+    outMax = lerp(OUT_MAX, OUT_MAX_WIDE, wide);
     const sideTarget = inp.side * (reduced ? 0.12 : 0.42);
     sideK = instant ? sideTarget : sideK + (sideTarget - sideK) * damp(5, dt);
     const he = easeInOut(clamp(inp.hero ?? 0, 0, 1));
     const follow = inp.trailYaw ?? inp.yaw;
     const scripted = inp.noClip || inp.cine === true;
     let yawTarget = (he > 0 ? inp.yaw : follow) + sideK + Math.PI * he;
-    if (!scripted && he <= 0) yawTarget = roomyYaw(inp.x, inp.z, yawTarget, grid, MIN_DIST + 0.12);
     const want = lerp(inp.back ?? BACK, HERO_BACK, he);
+    // ---- a wall right behind him (dead end, turned on the spot): look through it ----
+    // The slab on that side of his cell dissolves and stops counting as a wall for the camera.
+    let gWant = false;
+    const heading = inp.heading ?? inp.yaw;
+    // (not while the camera hangs back along his trail round a corner: it is not behind him then)
+    if (!scripted && he <= 0 && grid && passable && (inp.trailYaw === undefined || Math.abs(wrapAngle(inp.trailYaw - heading)) < 0.5)) {
+      const tx = Math.sin(heading);
+      const tz = Math.cos(heading);
+      const alongX = Math.abs(tz) >= Math.abs(tx);
+      // (only square on to it)
+      if (Math.max(Math.abs(tx), Math.abs(tz)) > 0.96) {
+        const d: Dir = alongX ? (tz > 0 ? 2 : 0) : tx > 0 ? 1 : 3;
+        const cx = Math.round(inp.x / CELL);
+        const cy = Math.round(inp.z / CELL);
+        if (!grid.open(cx, cy, d) && passable(cx, cy, d)) {
+          const sx = (cx + dirX(d) / 2) * CELL;
+          const sz = (cy + dirZ(d) / 2) * CELL;
+          const same = gSel && Math.abs(ghost.x - sx) + Math.abs(ghost.z - sz) < 0.01;
+          if (same || !gSel) {
+            const room = clampDist(inp.x, inp.z, tx, tz, grid, want);
+            if (room < GHOST_ENGAGE + (same ? 0.3 : 0)) {
+              if (!same) {
+                gSel = true;
+                gOn = false;
+                ghost.x = sx;
+                ghost.z = sz;
+                ghost.alongX = alongX;
+                ghost.k = 0;
+              }
+              gWant = true;
+            }
+          }
+        }
+      }
+    }
+    if (!scripted && he <= 0) yawTarget = roomyYaw(inp.x, inp.z, yawTarget, grid, MIN_DIST + 0.12, gWant);
     let there = want;
     if (instant || he > 0) yaw = yawTarget;
     else {
@@ -196,16 +312,35 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     const bx = Math.sin(yaw);
     const bz = Math.cos(yaw);
     const ahead = inp.lookAhead ?? LOOK_AHEAD;
-    const maxD = inp.noClip ? want : clampDist(inp.x, inp.z, bx, bz, grid, want);
+    let maxD = inp.noClip ? want : clampDist(inp.x, inp.z, bx, bz, grid, want);
+    if (gSel) {
+      const thr = scripted ? maxD : clampDist(inp.x, inp.z, bx, bz, grid, want, CAM_CLEAR, true);
+      // the camera is on the far side of it: it stays away until the camera is back
+      const beyond = thr > maxD + 0.02 && dist > maxD + 0.02 && !instant;
+      // (it goes once the camera has swung round to its side: not while the camera still faces it)
+      gOn = beyond || (gWant && (gOn || instant || Math.abs(wrapAngle(heading - yaw)) < 1.75));
+      if (instant) ghost.k = gOn ? 1 : 0;
+      else ghost.k = gOn ? Math.min(1, ghost.k + dt / GHOST_OUT) : Math.max(0, ghost.k - dt / GHOST_IN);
+      if (gWant) there = clampDist(inp.x, inp.z, Math.sin(yawTarget), Math.cos(yawTarget), grid, want, SWING_CLEAR, true);
+      // gone: back off through it (less and less the nearer the line of sight comes to its posts)
+      if (ghost.k >= 1 && thr > maxD) maxD += (thr - maxD) * ghostFunnel(inp.x, inp.z, bx, bz);
+      if (!gOn && ghost.k <= 0) gSel = false;
+    }
     if (instant) dist = maxD;
     else if (maxD < dist) dist = maxD; // a wall: never eased (the camera would be behind it for a few frames)
-    else dist += (maxD - dist) * damp(4.5, dt);
+    // (coming down off the arc it is already at full distance in 3D: no need to dawdle)
+    else dist += (maxD - dist) * damp(lerp(4.5, 8, arcK * smoothstep(ARC_FROM, ARC_FULL, dist)), dt);
     const close = clamp((want - dist) / want, 0, 1);
     // squeezed in close: widen the lens a little so Pebble does not balloon (eased, never in the hero shot)
     // (also when the place it is swinging round to is squeezed: it cranes up before it gets there)
-    const closeT = scripted ? 0 : (inp.trailYaw === undefined ? Math.max(close, 1 - there / want) : close) * (1 - he);
+    // On the move, or swinging round him, a squeezed camera arcs up and over instead (see ARC_DIST):
+    // the crane-and-wide-lens shot is where it settles when he stands with a solid wall behind him.
+    const swing = gWant || Math.abs(wrapAngle(yawTarget - yaw)) > 0.1;
+    const arcT = !scripted && he <= 0 && (inp.moving === true || swing) ? 1 : 0;
+    // (at once when the swing starts; gently when he just walks off from the settled shot)
+    arcK = instant ? arcT : arcK + (arcT - arcK) * damp(arcT > arcK ? (swing ? 16 : 4) : 2.5, dt);
+    const closeT = scripted ? 0 : (inp.trailYaw === undefined ? Math.max(close, 1 - there / want) : close) * (1 - he) * (1 - arcK);
     closeS = instant ? closeT : closeS + (closeT - closeS) * damp(closeT > closeS ? 16 : 4, dt);
-    const wide = clamp((camera.aspect - 1) / 0.6, 0, 1);
     // (only when really squeezed: a little less room than usual, as at the start gate, changes nothing)
     const closeE = smoothstep(0.42, 0.85, closeS);
     const fov = baseFov + lerp(CLOSE_FOV, CLOSE_FOV_WIDE, wide) * closeE;
@@ -293,8 +428,8 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     if (need > pitch) pitch = need;
     if (pitch > cap) {
       pitch = cap;
-      // too steep: come down instead (never below his head)
-      hc = Math.max(1.25 + hop, Math.min(hc, bodyY + d * Math.tan(cap + halfFov * frameK)));
+      // too steep: come down instead (never below his head; not on the arc, which goes over him)
+      hc = lerp(Math.max(1.25 + hop, Math.min(hc, bodyY + d * Math.tan(cap + halfFov * frameK))), hc, arcK);
     }
     if (instant) {
       pitchS = pitch;
@@ -304,20 +439,41 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
       pitchS += (pitch - pitchS) * damp(pitch > pitchS ? 28 : 6, dt);
       heightS += (hc - heightS) * damp(hc < heightS ? 18 : lerp(6, 24, closeE), dt);
     }
-    const camY = lerp(heightS, HERO_H + hop, he) + inp.lift + HERO_ARC * Math.sin(Math.PI * he) * close;
+    let camY = lerp(heightS, HERO_H + hop, he) + inp.lift + HERO_ARC * Math.sin(Math.PI * he) * close;
+    let pitchU = pitchS;
+    const arcW = arcK * smoothstep(ARC_FROM, ARC_FULL, d);
+    if (arcK > 0) {
+      // up the wall and over him: the 3D distance stays put...
+      const r = lerp(ARC_DIST, ARC_DIST_WIDE, wide);
+      const top = Math.min(ARC_TOP, bodyY + Math.sqrt(Math.max(0, r * r - d * d)));
+      if (top > camY) camY = lerp(camY, top, arcW);
+      // ...and the tilt follows at once (seen from above he sits nearer the middle of the picture)
+      const needNow = Math.atan2(camY - bodyY, d) - halfFov * lerp(frameK, ARC_FRAME_K, arcW);
+      if (needNow > pitchU) pitchU = lerp(pitchU, needNow, arcK);
+    }
     pos.set(inp.x + bx * d + rx * sh, camY, inp.z + bz * d + rz * sh);
     // aim at a point a little ahead of Pebble on his own heading: he stays in frame through
     // corners (the camera is still back in the corridor he came from) and the view leads into turns
-    const lead = Math.min(ahead * (1 - close) * (1 - close) * 0.6 + 0.5, Math.max(0.5, front - 0.4));
+    // (no leading while the camera is still round at his front: he would slide out of the picture)
+    const lead =
+      Math.min(ahead * (1 - close) * (1 - close) * 0.6 + 0.5, Math.max(0.5, front - 0.4)) *
+      clamp(1 + 2 * Math.cos(wrapAngle(yaw - inp.yaw)), 0, 1);
     const ax = inp.x - Math.sin(inp.yaw) * lead + rx * sh * 0.5 - pos.x;
     const az = inp.z - Math.cos(inp.yaw) * lead + rz * sh * 0.5 - pos.z;
     const aim = Math.atan2(ax, az);
     // (a hurried swing takes the aim with it, or he would slide out of the picture)
-    aimS = instant ? aim : aimS + wrapAngle(aim - aimS) * damp(lerp(12, 32, pushS), dt);
+    aimS = instant ? aim : aimS + wrapAngle(aim - aimS) * damp(lerp(12, 32, Math.max(pushS, arcW)), dt);
+    if (he <= 0) {
+      // ...and never so far off him that the edge of a tall screen cuts into him
+      const toP = Math.atan2(inp.x - pos.x, inp.z - pos.z);
+      const halfH = Math.atan(Math.tan(halfFov) * camera.aspect);
+      const lim = Math.max(0.04, halfH - Math.atan2(BODY_R + 0.14, Math.hypot(d, sh)) - 0.03);
+      aimS = toP + clamp(wrapAngle(aimS - toP), -lim, lim);
+    }
     const reach = 6;
-    const lx = pos.x + Math.sin(aimS) * reach * Math.cos(pitchS);
-    const ly = pos.y - Math.sin(pitchS) * reach;
-    const lz = pos.z + Math.cos(aimS) * reach * Math.cos(pitchS);
+    const lx = pos.x + Math.sin(aimS) * reach * Math.cos(pitchU);
+    const ly = pos.y - Math.sin(pitchU) * reach;
+    const lz = pos.z + Math.cos(aimS) * reach * Math.cos(pitchU);
     // hero shot: the camera has orbited round to his front and looks straight at him
     // (the aim stays on him for most of the orbit, so he never slides out of the picture on the way round)
     const hl = 1 - (1 - he) * (1 - he) * (1 - he);
@@ -388,6 +544,13 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     setLens: (fov) => {
       baseFov = fov;
     },
-    debug: () => ({ dist, pitch: pitchS, height: heightS, fov: camera.fov }),
+    debug: () => ({ dist, pitch: pitchS, height: heightS, fov: camera.fov, ghost: ghost.k, gx: ghost.x, gz: ghost.z, gax: ghost.alongX }),
+    setPassable: (fn) => {
+      passable = fn;
+      gSel = false;
+      gOn = false;
+      ghost.k = 0;
+    },
+    ghost: () => ghost,
   };
 };

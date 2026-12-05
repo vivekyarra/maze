@@ -189,7 +189,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   const trailYaw = (): number => {
     const fat = trailReach(0.4);
     if (!Number.isNaN(fat)) return fat;
-    // between two turns in a row: a line that only just clears the corner post
+    // between two turns in a row: a tighter line past the corner post (one that still shows his arms)...
+    const slim = trailReach(0.32);
+    if (!Number.isNaN(slim)) return slim;
+    // ...or, failing that, one that only just clears the post
     return trailReach(0.24);
   };
   const trailReach = (margin: number): number => {
@@ -500,6 +503,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       maze3d.dispose();
       maze3d = null;
     }
+    rig.setPassable(null);
     if (traps) {
       scene.remove(traps.group);
       traps.dispose();
@@ -520,6 +524,18 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     runner = makeRunner(m, grid);
     runner.reset(m.start, m.startDir);
     minimap.setMaze(m, grid);
+    // Walls the camera may look through when Pebble has his back to them (an outer wall too: there
+    // is only meadow behind it): never by the arches, never into (or out of) a trap cell.
+    const g = grid;
+    const keep = new Set(m.traps.map((t) => t.y * m.size + t.x));
+    keep.add(m.start.y * m.size + m.start.x);
+    keep.add(m.exit.y * m.size + m.exit.x);
+    rig.setPassable((cx, cy, d) => {
+      const nx = cx + dirX(d);
+      const ny = cy + dirZ(d);
+      if (!g.inside(cx, cy) || keep.has(cy * m.size + cx)) return false;
+      return !g.inside(nx, ny) || !keep.has(ny * m.size + nx);
+    });
     placeMascotAtRunner(true);
     // Compile every shader without freezing the page (KHR_parallel_shader_compile where available),
     // then draw the first frame. The frame loop idles until then.
@@ -560,6 +576,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     trailYaw: undefined,
     cine: false,
     peek: 0,
+    moving: false,
+    heading: 0,
   };
   /** Fills the shared follow-camera input for this frame (one object, reused). */
   const followInput = (): FollowInput => {
@@ -571,6 +589,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     fi.peek = peek;
     const ty = runner && running && !ghost && runner.speed() > 0.3 ? trailYaw() : NO_YAW;
     fi.trailYaw = Number.isNaN(ty) ? undefined : ty;
+    fi.moving = !!runner && running && !ghost && runner.speed() > 0.3;
+    fi.heading = runner ? yawOfDir(runner.dir()) : yawS;
     fi.side = 0;
     fi.noClip = false;
     fi.lift = 0;
@@ -850,7 +870,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     f.side = side * (1 - hero);
     f.noClip = noClip;
     f.lift = lift;
-    if (camYaw !== null) f.yaw = camYaw;
+    if (camYaw !== null) {
+      f.yaw = camYaw;
+      f.heading = camYaw;
+    }
     if (back >= 0) f.back = back;
     if (look >= 0) f.lookAhead = look;
     if (escape?.arrived && maze) {
@@ -862,6 +885,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     }
     if (heroCut) rig.snap(f, grid);
     else rig.update(dtReal, f, grid, reduced);
+    const gw = rig.ghost();
+    maze3d?.ghostWall(gw.x, gw.z, gw.alongX, gw.k);
     if (debugPose) {
       camera.position.set(debugPose[0] ?? 0, debugPose[1] ?? 0, debugPose[2] ?? 0);
       camera.lookAt(debugPose[3] ?? 0, debugPose[4] ?? 0, debugPose[5] ?? 0);
