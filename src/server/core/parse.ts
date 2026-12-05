@@ -141,6 +141,18 @@ const parseBubble = (v: unknown): AssignedBubble | null => {
   return { trapId, commentId, ghostUid, username, claim, isHouse };
 };
 
+/** A stored list of assigned bubbles (null if anything in it is malformed). */
+export const parseBubbles = (v: unknown): AssignedBubble[] | null => {
+  if (!Array.isArray(v)) return null;
+  const out: AssignedBubble[] = [];
+  for (const b of v) {
+    const parsed = parseBubble(b);
+    if (parsed === null) return null;
+    out.push(parsed);
+  }
+  return out;
+};
+
 export const parseAttemptMeta = (v: unknown): AttemptMeta | null => {
   if (!isRecord(v)) return null;
   const { id, mazeId, uid, name, startedAt, bubbles } = v;

@@ -1176,8 +1176,9 @@ body {
   opacity: 0.72;
 }
 .wh-claim {
+  /* sits on the avatar's lower edge (16px margin + 44px avatar), never over the username below */
   position: absolute;
-  top: 42px;
+  top: 32px;
   left: calc(50% + 12px);
   width: 28px;
   height: 28px;
@@ -2042,9 +2043,11 @@ body.ghosting .stage::after {
     gap: 10px;
     padding: 12px 16px;
   }
+  /* 64px (not 84): on a 390px-tall phone in landscape the pause card otherwise ran ~5px past
+     the home-indicator inset */
   .panel-dialog .dlg-pebble,
   .ghost-end-pebble {
-    width: 84px;
+    width: 64px;
     margin: 0 0 -6px;
   }
   .pause {
@@ -2095,4 +2098,9 @@ body.ghosting .stage::after {
   .lb-foot {
     gap: 6px;
   }
+}
+
+/* Dialogs take focus on open (screen readers announce them); the card itself needs no ring. */
+.overlay [tabindex='-1']:focus {
+  outline: none;
 }

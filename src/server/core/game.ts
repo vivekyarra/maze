@@ -23,6 +23,7 @@ import type {
   GhostCommentRequest,
   GhostCommentResponse,
   GhostMazeResponse,
+  ActiveRun,
   InitResponse,
   LeaderboardResponse,
   SimpleOk,
@@ -38,6 +39,7 @@ import { K } from './keys';
 import { createMazeRepo, type MazeRepo } from './mazes';
 import {
   parseAttemptMeta,
+  parseBubbles,
   parseJson,
   parseStoredResult,
   parseTrapRecord,
@@ -128,6 +130,11 @@ export type Game = {
 };
 
 const ATTEMPT_TTL_SECONDS = 3600;
+/** An open run older than this is not offered for resuming (it expires a little later anyway). */
+const RESUME_MAX_MS = (ATTEMPT_TTL_SECONDS - 120) * 1000;
+/** Life refunds (abort before any trap) per player per maze. */
+const MAX_REFUNDS_PER_MAZE = 3;
+const RESERVE_TTL_SECONDS = 86_400;
 const LOCK_SECONDS = 10;
 const MAX_PATH_CELLS = 5000;
 const MAX_SHARES_PER_MAZE = 5;
@@ -339,7 +346,7 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
   const init: Game['init'] = async (maze, player, extras) => {
     const today = utcDay(clock());
     const uid = player?.uid;
-    const [used, best, ghostDoneRaw, stats, titles, streak, subscribed] =
+    const [used, best, ghostDoneRaw, stats, titles, streak, subscribed, active] =
       await Promise.all([
         uid === undefined ? 0 : progress.livesUsed(maze.id, uid),
         uid === undefined ? undefined : progress.bestScore(maze.id, uid),
@@ -348,10 +355,12 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
         getTitles(store, maze.id),
         uid === undefined ? 0 : progress.currentStreak(uid, today),
         uid === undefined ? false : isSubscribed(uid),
+        uid === undefined ? null : activeRun(maze.id, uid),
       ]);
     const canGhost = player !== null && used >= LIVES_PER_DAY;
     const done = canGhost ? Object.keys(ghostDoneRaw).map(toInt) : [];
     return {
+      ...(active === null ? {} : { active }),
       status: 'ok',
       username: player?.name ?? 'anonymous',
       loggedIn: player !== null,
@@ -381,6 +390,31 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
     return { status: 'ok', top, me, titles, stats };
   };
 
+  /** The newest still-open attempt of a player on a maze (reload mid-run), if any. */
+  const activeRun = async (
+    mazeId: string,
+    uid: string
+  ): Promise<ActiveRun | null> => {
+    const open = await store.zRange(K.active(mazeId, uid), 0, -1, {
+      by: 'rank',
+    });
+    const now = clock();
+    for (const { member } of [...open].reverse()) {
+      if (!ATTEMPT_ID_RE.test(member)) continue;
+      const state = await readAttempt(member);
+      if (state === null || state.status !== 'active') continue;
+      if (state.meta.uid !== uid || state.meta.mazeId !== mazeId) continue;
+      const elapsedMs = Math.max(0, now - state.meta.startedAt);
+      if (elapsedMs > RESUME_MAX_MS) continue;
+      return {
+        attemptId: state.meta.id,
+        bubbles: state.meta.bubbles.map(toClientBubble),
+        elapsedMs,
+      };
+    }
+    return null;
+  };
+
   const isSubscribed = async (uid: string): Promise<boolean> =>
     (await store.get(K.subscribed(uid))) === '1';
 
@@ -391,10 +425,12 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
   const startAttempt: Game['startAttempt'] = async (maze, player) => {
     const me = requirePlayer(player);
     const livesUsed = await progress.consumeLife(maze.id, me.uid);
+    let reserved: AssignedBubble[] | null = null;
     try {
       const today = utcDay(clock());
+      reserved = await takeReserve(maze, me.uid);
       const [assigned] = await Promise.all([
-        bubbles.assign(maze, me.uid),
+        reserved ?? bubbles.assign(maze, me.uid),
         progress.rememberName(me.uid, me.name),
         progress.noteEntered(maze.id, me.uid),
         maze.day === today ? progress.touchStreak(me.uid, today) : 0,
@@ -430,8 +466,37 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
       };
     } catch (err) {
       await progress.refundLife(maze.id, me.uid);
+      if (reserved !== null) await putReserve(maze.id, me.uid, reserved);
       throw err;
     }
+  };
+
+  /**
+   * Bubbles of a refunded attempt, served again by the next start. Without this, start + abort (a
+   * refund) would be a free way to page through every ghost's whisper on every trap.
+   */
+  const putReserve = async (
+    mazeId: string,
+    uid: string,
+    list: AssignedBubble[]
+  ): Promise<void> => {
+    await store.set(K.reserve(mazeId, uid), JSON.stringify(list), {
+      expiration: new Date(clock() + RESERVE_TTL_SECONDS * 1000),
+    });
+  };
+  const takeReserve = async (
+    maze: MazeFull,
+    uid: string
+  ): Promise<AssignedBubble[] | null> => {
+    const key = K.reserve(maze.id, uid);
+    const raw = await store.get(key);
+    if (raw === undefined) return null;
+    await store.del(key);
+    const list = parseBubbles(parseJson(raw));
+    return list !== null &&
+      list.every((b) => maze.traps.some((t) => t.id === b.trapId))
+      ? list
+      : null;
   };
 
   const killAttempt = async (
@@ -487,13 +552,22 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
       if (existing !== undefined) {
         // Re-crossing a trap later in the same attempt: must still act correctly, nothing is re-counted.
         if (!survived) {
-          await killAttempt(fresh, trap.id);
+          const dead: AttemptState = { ...fresh, status: 'dead' };
+          const [, used] = await Promise.all([
+            killAttempt(fresh, trap.id),
+            progress.livesUsed(maze.id, fresh.meta.uid),
+          ]);
+          // Same bookkeeping as a first-encounter death (the share text needs a stored result).
+          const [, summary] = await Promise.all([
+            saveResult(dead, null, used, true),
+            summaryFor(dead, maze),
+          ]);
           return {
             status: 'ok',
             survived,
             trueType: trap.real,
             verdict: existing.verdict,
-            summary: await summaryFor({ ...fresh, status: 'dead' }, maze),
+            summary,
           };
         }
         return {
@@ -640,7 +714,12 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
         (await store.incrBy(K.attemptRefund(state.meta.id), 1)) === 1
       ) {
         await store.expire(K.attemptRefund(state.meta.id), ATTEMPT_TTL_SECONDS);
-        refunded = await progress.refundLife(state.meta.mazeId, state.meta.uid);
+        const { mazeId, uid } = state.meta;
+        const n = await store.incrBy(K.refunds(mazeId, uid), 1);
+        if (n <= MAX_REFUNDS_PER_MAZE)
+          refunded = await progress.refundLife(mazeId, uid);
+        if (refunded) await putReserve(mazeId, uid, state.meta.bubbles);
+        else await store.incrBy(K.refunds(mazeId, uid), -1);
       }
       return { status: 'ok', refunded, livesUsed: await livesNow() };
     });

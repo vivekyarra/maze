@@ -99,6 +99,10 @@ export type GovernorOptions = {
   fast?: number;
   /** Comfortable seconds needed before trying one step back up. */
   recover?: number;
+  /** A frame longer than this (seconds) is a stall: alone it is noise, a run of them is a verdict. */
+  stall?: number;
+  /** This many stalls in a row = the device cannot keep up at all: drop a whole tier. */
+  stallRun?: number;
 };
 
 /**
@@ -113,6 +117,8 @@ export const createGovernor = (startTier: number, opts: GovernorOptions = {}): G
   const awful = opts.awful ?? 1 / 28;
   const fast = opts.fast ?? 1 / 57;
   const recover = opts.recover ?? 20;
+  const stall = opts.stall ?? 0.25;
+  const stallRun = opts.stallRun ?? 4;
 
   let tier = Math.max(0, Math.min(TOP_TIER, Math.round(startTier)));
   let scale = 1;
@@ -126,6 +132,7 @@ export const createGovernor = (startTier: number, opts: GovernorOptions = {}): G
   /** seconds since the last step up (Infinity = none yet) */
   let sinceUp = Infinity;
   let upBanned = false;
+  let stalls = 0;
 
   const settle = (): void => {
     skip = warmup;
@@ -134,17 +141,25 @@ export const createGovernor = (startTier: number, opts: GovernorOptions = {}): G
     worst = 0;
     slowWindows = 0;
     calm = 0;
+    stalls = 0;
   };
 
-  const down = (): boolean => {
+  /**
+   * One step down. Normally the resolution is shaved inside the tier first (cheap, no shader change);
+   * `hard` (frames far over budget) gives up the whole tier at once: a phone at 12 fps should not
+   * sit through four resolution steps of warm-up before it gets real relief.
+   */
+  const down = (hard = false): boolean => {
     const t = tierAt(tier);
     const floor = t.minPixelRatio / t.maxPixelRatio;
     if (sinceUp < 12) upBanned = true;
-    if (scale > floor + 0.01) {
+    if (!hard && scale > floor + 0.01) {
       scale = Math.max(floor, scale - 0.15);
     } else if (tier > 0) {
       tier--;
       scale = 1;
+    } else if (scale > floor + 0.01) {
+      scale = floor; // the bottom tier: resolution is all that is left
     } else return false;
     settle();
     return true;
@@ -168,6 +183,17 @@ export const createGovernor = (startTier: number, opts: GovernorOptions = {}): G
         skip -= dt;
         return false;
       }
+      if (dt > stall) {
+        // one stall (GC, a texture upload) is not a trend: forget the window; a run of them is
+        if (++stalls < stallRun) {
+          acc = 0;
+          frames = 0;
+          worst = 0;
+          return false;
+        }
+        return down(true);
+      }
+      stalls = 0;
       // a single long frame (tab switch, GC pause) is not a trend: clamp its weight
       const d = Math.min(dt, 0.1);
       acc += d;
@@ -179,7 +205,8 @@ export const createGovernor = (startTier: number, opts: GovernorOptions = {}): G
       acc = 0;
       frames = 0;
       worst = 0;
-      if (avg > awful) return down();
+      // clearly over budget: give up the tier at once; merely slow: shave the resolution first
+      if (avg > awful) return down(true);
       if (avg > slow) {
         calm = 0;
         if (++slowWindows >= 2) return down();
@@ -210,6 +237,7 @@ export const createGovernor = (startTier: number, opts: GovernorOptions = {}): G
       acc = 0;
       frames = 0;
       worst = 0;
+      stalls = 0;
       if (skip < 0.5) skip = 0.5;
     },
   };
