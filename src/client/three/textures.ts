@@ -543,19 +543,22 @@ export const pitWallTexture = (): CanvasTexture => {
   const { ctx } = c;
   const rnd = makeRng(611);
   const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, '#7a5433');
-  g.addColorStop(0.1, '#6a4729');
-  g.addColorStop(0.28, '#4b311d');
-  g.addColorStop(0.5, '#251710');
-  g.addColorStop(0.72, '#0a0605');
+  // the shaft swallows the light fast: only the first hand-widths of soil are readable
+  g.addColorStop(0, '#5e4127');
+  g.addColorStop(0.05, '#4d3420');
+  g.addColorStop(0.13, '#2e1e12');
+  g.addColorStop(0.24, '#120b07');
+  g.addColorStop(0.36, '#030201');
+  g.addColorStop(0.45, '#000000');
   g.addColorStop(1, '#000000');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
   // wavy strata
-  for (let k = 0; k < 9; k++) {
-    const y0 = 14 + k * 13 + rnd() * 6;
-    ctx.strokeStyle = k % 2 ? 'rgba(20,12,8,0.35)' : 'rgba(150,112,74,0.22)';
-    ctx.lineWidth = 2 + rnd() * 4;
+  for (let k = 0; k < 6; k++) {
+    const y0 = 8 + k * 9 + rnd() * 5;
+    const fade = 1 - k / 6;
+    ctx.strokeStyle = k % 2 ? `rgba(14,9,6,${0.4 * fade})` : `rgba(140,104,70,${0.14 * fade})`;
+    ctx.lineWidth = 1.5 + rnd() * 3;
     ctx.beginPath();
     for (let x = 0; x <= W; x += 16) {
       const y = y0 + Math.sin((x / W) * Math.PI * 2 * (2 + (k % 3)) + k) * 4;
@@ -567,9 +570,9 @@ export const pitWallTexture = (): CanvasTexture => {
   // embedded stones with a shadow underneath
   for (let i = 0; i < 70; i++) {
     const x = rnd() * W;
-    const y = 10 + Math.pow(rnd(), 1.4) * H * 0.5;
-    const r = 3 + rnd() * 8;
-    const fade = 1 - y / (H * 0.6);
+    const y = 8 + Math.pow(rnd(), 1.5) * H * 0.3;
+    const r = 2.5 + rnd() * 6;
+    const fade = Math.max(0, 1 - y / (H * 0.3)) ** 1.5;
     ctx.fillStyle = `rgba(0,0,0,${0.45 * fade})`;
     ctx.beginPath();
     ctx.ellipse(x, y + r * 0.45, r * 1.1, r * 0.6, 0, 0, Math.PI * 2);
@@ -584,14 +587,14 @@ export const pitWallTexture = (): CanvasTexture => {
   for (let i = 0; i < 46; i++) {
     let x = rnd() * W;
     let y = 0;
-    ctx.strokeStyle = `rgba(${190 + rnd() * 40},${160 + rnd() * 30},110,${0.35 + rnd() * 0.35})`;
+    ctx.strokeStyle = `rgba(${150 + rnd() * 40},${120 + rnd() * 30},84,${0.25 + rnd() * 0.3})`;
     ctx.lineWidth = 1 + rnd() * 1.4;
     ctx.beginPath();
     ctx.moveTo(x, y);
     const n = 3 + Math.floor(rnd() * 6);
     for (let k = 0; k < n; k++) {
       x += (rnd() - 0.5) * 9;
-      y += 5 + rnd() * 8;
+      y += 3 + rnd() * 5;
       ctx.lineTo(x, y);
     }
     ctx.stroke();
@@ -650,9 +653,9 @@ export const pitLipTexture = (inner: number, outer: number): CanvasTexture => {
   const wob = (a: number, amp: number): number =>
     (Math.sin(a * 5 + (ph[0] ?? 0)) * 0.5 + Math.sin(a * 11 + (ph[1] ?? 0)) * 0.3 + Math.sin(a * 23 + (ph[2] ?? 0)) * 0.2) * amp;
   const span = outer - inner;
-  ring((a) => inner - 0.02 + wob(a + 1, 0.012), (a) => outer + wob(a, span * 0.22), 'rgba(96,70,44,0.55)');
-  ring((a) => inner - 0.02 + wob(a + 1, 0.012), (a) => inner + span * 0.62 + wob(a + 2, span * 0.2), 'rgba(84,58,35,0.95)');
-  ring((a) => inner - 0.02 + wob(a + 1, 0.012), (a) => inner + span * 0.22 + wob(a + 3, span * 0.1), 'rgba(44,29,17,1)');
+  ring((a) => inner - 0.02 + wob(a + 1, 0.012), (a) => outer + wob(a, span * 0.22), 'rgba(70,54,36,0.5)');
+  ring((a) => inner - 0.02 + wob(a + 1, 0.012), (a) => inner + span * 0.62 + wob(a + 2, span * 0.2), 'rgba(58,42,27,0.92)');
+  ring((a) => inner - 0.02 + wob(a + 1, 0.012), (a) => inner + span * 0.22 + wob(a + 3, span * 0.1), 'rgba(34,23,14,1)');
   // crumbs & pebbles
   for (let i = 0; i < 90; i++) {
     const a = rnd() * Math.PI * 2;

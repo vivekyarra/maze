@@ -1,4 +1,5 @@
 // Overlay layers (trays, dialogs, free layouts) that sit above the 3D canvas.
+import { celebrate } from './celebrate';
 import { dismiss, h, iconBtn, shield, type Child } from './dom';
 
 export type Overlay = { el: HTMLElement; panel: HTMLElement; close: () => Promise<void> };
@@ -36,6 +37,8 @@ export const openOverlay = (
     window.addEventListener('keydown', onKey, true);
   }
   host.append(el);
+  // an escape is paid off the moment its layer opens: light, cannons, streamers (pictures only)
+  if (kind === 'free' && cls.split(' ').includes('win')) celebrate(el);
   return { el, panel, close: () => dismiss(el) };
 };
 
