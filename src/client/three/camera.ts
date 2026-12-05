@@ -62,6 +62,8 @@ export type CameraRig = {
   setPassable: (fn: Passable | null) => void;
   /** The slab to dissolve this frame (one shared object; k = 0 when none). */
   ghost: () => GhostWall;
+  /** How far back (up to `want`) a camera at this yaw can sit from (x, z) before a wall (planning scripted shots). */
+  room: (x: number, z: number, yaw: number, want: number, grid: Grid | null) => number;
 };
 
 export const BACK = 4.0;
@@ -127,6 +129,9 @@ const ARC_FRAME_K = 0.4;
 const ARC_FROM = 3.0;
 const ARC_FULL = 2.2;
 
+/** Seconds for the follow shot to glide into the escape shot. */
+const CINE_IN = 0.55;
+
 /** Pebble's half-width, arms out. */
 const BODY_R = 0.45;
 
@@ -162,6 +167,10 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   let ovResolve: (() => void) | null = null;
   const ovPos = new Vector3();
   const ovLook = new Vector3();
+  // easing into the escape shot from wherever the follow camera was
+  const cineFrom = new Vector3();
+  const cineLookFrom = new Vector3();
+  let cineT = -1;
 
   /** Inside the dissolving slab (clear of the posts at its ends), or out on the meadow beyond an outer one? */
   const inGhost = (px: number, pz: number, margin: number, size: number): boolean => {
@@ -377,6 +386,11 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
 
     if (scripted) {
       // ghost glides / escape celebration: the authored crane shot, aimed at a point ahead of the target
+      if (inp.cine === true && !wasScripted && !instant) {
+        cineFrom.copy(pos);
+        cineLookFrom.copy(lookS);
+        cineT = 0;
+      }
       const raise = close * 2.0 * (1 - he);
       pos.set(inp.x + bx * dist + rx * sh, lerp(CAM_HEIGHT, HERO_H, he) + inp.hop * 0.35 + raise + inp.lift, inp.z + bz * dist + rz * sh);
       const open2 = (1 - close) * (1 - close);
@@ -387,8 +401,17 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
         inp.z - (bz * 0.4 + Math.cos(inp.yaw) * 0.6) * ahead2 + rz * sh * 0.5,
       );
       heightS = pos.y;
-      if (instant) lookS.copy(look);
-      else lookS.lerp(look, damp(14, dt));
+      if (instant) {
+        lookS.copy(look);
+        cineT = -1;
+      } else if (cineT >= 0 && inp.cine === true) {
+        // the follow shot hands over to the scripted one in a glide, not a jump
+        cineT += dt;
+        const k = easeInOut(clamp(cineT / CINE_IN, 0, 1));
+        pos.lerpVectors(cineFrom, pos, k);
+        lookS.lerpVectors(cineLookFrom, look, k);
+        if (k >= 1) cineT = -1;
+      } else lookS.lerp(look, damp(14, dt));
       wasScripted = true;
       return;
     }
@@ -552,5 +575,6 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
       ghost.k = 0;
     },
     ghost: () => ghost,
+    room: (x, z, y, want, grid) => clampDist(x, z, Math.sin(y), Math.cos(y), grid, want),
   };
 };

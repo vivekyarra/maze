@@ -24,7 +24,17 @@ import {
 import { buildMaze3D, type Maze3D } from '../three/maze3d';
 import { createMascot, type MascotPose } from '../three/mascot';
 import { createMiniMap } from '../three/minimap';
-import { createParticles, type ParticleSpec } from '../three/particles';
+import {
+  createParticles,
+  SHAPE_CHUNK,
+  SHAPE_CONFETTI,
+  SHAPE_LEAF,
+  SHAPE_SMOKE,
+  SHAPE_SOFT,
+  SHAPE_STAR,
+  type ParticleShape,
+  type ParticleSpec,
+} from '../three/particles';
 import { createSceneKit, FOG_FAR, FOG_NEAR } from '../three/scene';
 import { createTraps, type TrapsView } from '../three/traps3d';
 import { createKeyboardInput } from '../input/keyboard';
@@ -73,7 +83,7 @@ export type EngineDebug = {
 export const engineDebug = new WeakMap<Engine, EngineDebug>();
 
 const DEATH_TOTAL = 1.5;
-const CELEBRATION = 2.5;
+const CELEBRATION = 2.9;
 const CELEBRATION_REDUCED = 1.6;
 
 type Glide = {
@@ -93,8 +103,9 @@ type Glide = {
 export const createEngine: CreateEngine = (container, callbacks) => {
   const kit = createSceneKit(container);
   const { renderer, scene, camera } = kit;
-  const additive = createParticles(90, true);
-  const soft = createParticles(60, false);
+  // (room for three overlapping confetti volleys: the paper of the first is still falling when the last goes off)
+  const additive = createParticles(120, true);
+  const soft = createParticles(150, false);
   scene.add(additive.points, soft.points);
   const mascot = createMascot();
   scene.add(mascot.root);
@@ -131,7 +142,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
 
   // death / escape sequences
   let death: { t: number; trapId: number; trueType: TrapType; done: boolean } | null = null;
-  let escape: { t: number; arrived: boolean; done: boolean; flare: number; confetti: boolean } | null = null;
+  /** volley = confetti volleys fired so far; orbit = where the celebration shot ends (rad off the exit axis, signed). */
+  let escape: { t: number; arrived: boolean; done: boolean; flare: number; volley: number; from: number; orbit: number; lift: number; planned: boolean; cut: boolean } | null = null;
 
   // hints
   const usedHints = new Set<Exclude<HintKind, null>>();
@@ -308,11 +320,12 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   });
 
   // ---------- particles helpers ----------
-  type BurstOpts = { speed: number; up: number; life: number; size: number; gravity: number; drag?: number; grow?: number };
-  const spec: ParticleSpec = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, size: 0, color: '#ffffff', gravity: 0, drag: 0, grow: 1 };
+  type BurstOpts = { speed: number; up: number; life: number; size: number; gravity: number; drag?: number; grow?: number; shape?: ParticleShape };
+  const spec: ParticleSpec = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, size: 0, color: '#ffffff', gravity: 0, drag: 0, grow: 1, shape: SHAPE_SOFT };
   /** adaptive quality: fewer particles per burst on slow devices */
   let particleK = 1;
-  const burst = (count: number, x: number, y: number, z: number, colors: readonly string[], opts: BurstOpts, sys = soft): void => {
+  /** (bx, bz): a push added to every particle (a cannon aimed that way); 0 = an even ring. */
+  const burst = (count: number, x: number, y: number, z: number, colors: readonly string[], opts: BurstOpts, sys = soft, bx = 0, bz = 0): void => {
     const n = Math.max(1, Math.round(count * particleK));
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
@@ -320,15 +333,16 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       spec.x = x + (Math.random() - 0.5) * 0.2;
       spec.y = y + Math.random() * 0.1;
       spec.z = z + (Math.random() - 0.5) * 0.2;
-      spec.vx = Math.cos(a) * sp;
+      spec.vx = Math.cos(a) * sp + bx;
       spec.vy = opts.up * (0.5 + Math.random() * 0.7);
-      spec.vz = Math.sin(a) * sp;
+      spec.vz = Math.sin(a) * sp + bz;
       spec.life = opts.life * (0.7 + Math.random() * 0.5);
       spec.size = opts.size * (0.7 + Math.random() * 0.6);
       spec.color = colors[Math.floor(Math.random() * colors.length)] ?? '#ffffff';
       spec.gravity = opts.gravity;
       spec.drag = opts.drag ?? 1.5;
       spec.grow = opts.grow ?? 1;
+      spec.shape = opts.shape ?? SHAPE_SOFT;
       sys.emit(spec);
     }
   };
@@ -342,10 +356,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   const C_DUST = ['#cfcac2', '#e0dbd2'];
   const B_STEP: BurstOpts = { speed: 0.4, up: 0.4, life: 0.45, size: 0.09, gravity: 0.6, grow: 2 };
   const B_LAND: BurstOpts = { speed: 1.1, up: 0.5, life: 0.5, size: 0.12, gravity: 0.8, grow: 2.2 };
-  const B_SMOKE: BurstOpts = { speed: 0.8, up: 1.3, life: 1.3, size: 0.32, gravity: -0.4, drag: 1.4, grow: 2.4 };
+  const B_SMOKE: BurstOpts = { speed: 0.8, up: 1.3, life: 1.3, size: 0.32, gravity: -0.4, drag: 1.4, grow: 2.4, shape: SHAPE_SMOKE };
   const B_SPARK: BurstOpts = { speed: 1.6, up: 2, life: 0.7, size: 0.07, gravity: 2 };
-  const B_DIRT: BurstOpts = { speed: 1.4, up: 1.6, life: 0.7, size: 0.13, gravity: 4, grow: 1.6 };
-  const B_LEAF: BurstOpts = { speed: 1.6, up: 1.6, life: 1.0, size: 0.1, gravity: 2.5 };
+  const B_DIRT: BurstOpts = { speed: 1.4, up: 1.6, life: 0.7, size: 0.13, gravity: 4, grow: 1.6, shape: SHAPE_CHUNK };
+  const B_LEAF: BurstOpts = { speed: 1.6, up: 1.6, life: 1.0, size: 0.1, gravity: 2.5, shape: SHAPE_LEAF };
   const B_DUST: BurstOpts = { speed: 0.6, up: 0.6, life: 0.5, size: 0.1, gravity: 1.5, grow: 1.8 };
 
   mascot.onEvent((e, i) => {
@@ -485,7 +499,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       survive: () => undefined,
       escape: (path) => {
         callbacks.onEscape(path);
-        escape = { t: 0, arrived: false, done: false, flare: 0, confetti: false };
+        escape = { t: 0, arrived: false, done: false, flare: 0, volley: 0, from: 0, orbit: 0, lift: 0, planned: false, cut: false };
         traps?.setWindow(null);
         if (hint) showHint(null);
       },
@@ -682,54 +696,173 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     return scale;
   };
 
-  /** Escape celebration: run into the glowing arch, turn to camera, dance, confetti. */
-  type EscapeShot = { side: number; yaw: number | null; back: number; look: number };
-  const escapeShot: EscapeShot = { side: 0, yaw: null, back: BACK, look: 3.6 };
-  const CONFETTI = ['#ff6b6b', '#ffd93d', '#6bcB77', '#4d96ff', '#c77dff', '#ff9f43'];
+  /**
+   * Escape celebration: Pebble runs to the glowing arch, turns to the camera and dances while paper
+   * cannons either side of the arch fire three volleys. The camera drops in low for his turn, then
+   * cranes up and round him to the side with the most room. Reduced motion: one cut to a still shot.
+   */
+  type EscapeShot = { yaw: number | null; back: number; look: number; lift: number; cut: boolean };
+  const escapeShot: EscapeShot = { yaw: null, back: BACK, look: 3.6, lift: 0, cut: false };
+  const CONFETTI = ['#ff6b6b', '#ffd93d', '#6bcb77', '#4d96ff', '#c77dff', '#ff9f43'];
   const C_GLITTER = ['#fff4c2', '#ffe08a', '#ffffff'];
-  const B_CONFETTI: BurstOpts = { speed: 2.6, up: 3.2, life: 1.9, size: 0.1, gravity: 3.2, drag: 1.1 };
-  const B_GLITTER: BurstOpts = { speed: 2.2, up: 2.4, life: 1.1, size: 0.08, gravity: 0.5, drag: 1.2 };
+  const B_CONFETTI: BurstOpts = { speed: 1.5, up: 6.2, life: 2.3, size: 0.1, gravity: 4.6, drag: 1.2, shape: SHAPE_CONFETTI };
+  const B_SHOWER: BurstOpts = { speed: 1.9, up: 1.2, life: 2.4, size: 0.1, gravity: 2.2, drag: 1.4, shape: SHAPE_CONFETTI };
+  const B_GLITTER: BurstOpts = { speed: 1.8, up: 3.4, life: 1.1, size: 0.08, gravity: 0.8, drag: 1.3, shape: SHAPE_STAR };
+  /** Seconds after arriving at which each volley goes off (reduced motion: just the first). */
+  const VOLLEYS: readonly number[] = [0.45, 1.1, 1.8];
+  /** How far towards the arch Pebble runs from the centre of the exit cell (cells). */
+  const ESCAPE_REACH = 0.22;
+  const SHOT_BACK = 3.3;
+  /** The shot looks for its sweep within this many radians either side of straight-on to the arch. */
+  const SHOT_SPAN = 1.3;
+  const SHOT_STEP = 0.1;
+  const SHOT_N = 27;
+  /** Widest sweep the camera travels, and the narrowest worth calling one. */
+  const SHOT_SWEEP = 0.9;
+  const SHOT_ROOMS: readonly number[] = [3.1, 2.6, 2.1, 1.7, 0];
+  const shotRoom = new Float32Array(SHOT_N);
+  let planFrom = 0;
+  let planTo = 0;
+  let planRoom = 0;
+  /**
+   * Pick the sweep: the arc round Pebble, as near straight-on to the arch as possible, along which
+   * the camera can stay furthest back the whole way. A dead-end exit is shot from the open side.
+   */
+  const planEscape = (px: number, pz: number, exitYaw: number): void => {
+    for (let i = 0; i < SHOT_N; i++) shotRoom[i] = rig.room(px, pz, exitYaw - SHOT_SPAN + i * SHOT_STEP, SHOT_BACK, grid);
+    const mid = (SHOT_N - 1) / 2;
+    const need = Math.round(0.4 / SHOT_STEP);
+    const most = Math.round(SHOT_SWEEP / SHOT_STEP);
+    planFrom = 0;
+    planTo = 0;
+    planRoom = shotRoom[mid] ?? 0;
+    for (let r = 0; r < SHOT_ROOMS.length; r++) {
+      const min = SHOT_ROOMS[r] ?? 0;
+      let best = -99;
+      let bestLo = 0;
+      let bestHi = 0;
+      let lo = -1;
+      for (let i = 0; i <= SHOT_N; i++) {
+        const ok = i < SHOT_N && (shotRoom[i] ?? 0) >= min;
+        if (ok && lo < 0) lo = i;
+        if (!ok && lo >= 0) {
+          let a = lo;
+          let b = i - 1;
+          lo = -1;
+          if (b - a < need) continue;
+          // stay a step clear of the walls that bound the arc: no lens scraping along concrete
+          if (b - a >= need + 2) {
+            a++;
+            b--;
+          }
+          // trim to the widest sweep, keeping the part nearest straight-on
+          while (b - a > most) {
+            if (Math.abs(a - mid) > Math.abs(b - mid)) a++;
+            else b--;
+          }
+          const score = -Math.abs((a + b) / 2 - mid);
+          if (score > best) {
+            best = score;
+            bestLo = a;
+            bestHi = b;
+          }
+        }
+      }
+      if (best === -99) continue;
+      // end on the side nearer straight-on, so the arch is behind him for the last look
+      const endHi = Math.abs(bestHi - mid) <= Math.abs(bestLo - mid);
+      planFrom = ((endHi ? bestLo : bestHi) - mid) * SHOT_STEP;
+      planTo = ((endHi ? bestHi : bestLo) - mid) * SHOT_STEP;
+      planRoom = SHOT_BACK;
+      for (let i = bestLo; i <= bestHi; i++) planRoom = Math.min(planRoom, shotRoom[i] ?? 0);
+      return;
+    }
+  };
   const stepEscape = (dt: number): EscapeShot => {
     const res = escapeShot;
-    res.side = 0;
     res.yaw = null;
     res.back = BACK;
     res.look = 3.6;
+    res.lift = 0;
+    res.cut = false;
     if (!escape || !maze || !maze3d) return res;
     if (!escape.arrived) return res;
     escape.t += dt;
     const t = escape.t;
     const total = reduced ? CELEBRATION_REDUCED : CELEBRATION;
     const exitYaw = yawOfDir(maze.exitDir);
+    const fx = dirX(maze.exitDir);
+    const fz = dirZ(maze.exitDir);
+    if (!escape.planned) {
+      escape.planned = true;
+      planEscape((maze.exit.x + fx * ESCAPE_REACH) * CELL, (maze.exit.y + fz * ESCAPE_REACH) * CELL, exitYaw);
+      escape.from = planFrom;
+      escape.orbit = planTo;
+      // crane height at the end: as high as keeps his face readable from that far back (the rig
+      // itself already raises a squeezed camera by 2 x the fraction of distance lost)
+      const lost = (2 * (SHOT_BACK - planRoom)) / SHOT_BACK;
+      escape.lift = clamp(0.9 + 0.4 * planRoom, 1.7, 2.3) - CAM_HEIGHT - lost;
+    }
+    // camera: behind him for the run-in, down low and close as he turns round, then a crane up and round
+    const k1 = easeInOut(clamp((t - 0.3) / 0.75, 0, 1));
+    const k2 = easeInOut(clamp((t - 1.05) / (total - 1.05), 0, 1));
+    let orbit = lerp(escape.from, escape.orbit, k2);
+    res.back = lerp(lerp(BACK, Math.min(2.9, planRoom), k1), SHOT_BACK, k2);
+    res.lift = lerp(lerp(0, -0.2, k1), escape.lift, k2);
+    if (reduced) {
+      // no travelling shot: the follow camera holds until he has turned round, then one cut
+      const cut = t >= 0.5;
+      orbit = (escape.from + escape.orbit) / 2;
+      res.back = cut ? 3.3 : BACK;
+      res.lift = cut ? escape.lift * 0.6 : 0;
+      if (cut && !escape.cut) {
+        escape.cut = true;
+        res.cut = true;
+      }
+    }
+    res.yaw = reduced && !escape.cut ? null : exitYaw + orbit;
+    res.look = 0;
     // run toward the arch
     const runK = easeInOut(clamp(t / 0.5, 0, 1));
-    const reach = 0.22;
-    mpos.x += dirX(maze.exitDir) * reach * runK * CELL;
-    mpos.z += dirZ(maze.exitDir) * reach * runK * CELL;
+    mpos.x += fx * ESCAPE_REACH * runK * CELL;
+    mpos.z += fz * ESCAPE_REACH * runK * CELL;
     if (t < 0.5) {
       yawS += wrapAngle(exitYaw - yawS) * damp(14, dt);
       pose.speed = t < 0.42 ? RUN_SPEED * 0.8 : 0;
     } else {
       pose.speed = 0;
-      // turn around to face the camera
-      yawS += wrapAngle(exitYaw + Math.PI - yawS) * damp(10, dt);
+      // turn round and keep facing the camera as it travels: the dance is played to the lens
+      yawS += wrapAngle(exitYaw + orbit + Math.PI - yawS) * damp(10, dt);
     }
     pose.action = 'none';
-    escape.flare = t < 0.3 ? 0 : t < 0.7 ? (t - 0.3) / 0.4 : Math.max(0.35, 1 - (t - 0.7) * 0.5);
-    if (!escape.confetti && t > 0.45) {
-      escape.confetti = true;
-      callbacks.onSfx('escape');
+    // the arch flares with every volley
+    let flare = 0;
+    for (let i = 0; i < escape.volley; i++) flare = Math.max(flare, 1 - (t - (VOLLEYS[i] ?? 0)) * 1.3);
+    escape.flare = Math.max(t < 0.3 ? 0 : 0.35, clamp(flare, 0, 1));
+    const volleys = reduced ? 1 : VOLLEYS.length;
+    if (escape.volley < volleys && t > (VOLLEYS[escape.volley] ?? 99)) {
+      const v = escape.volley++;
+      if (v === 0) callbacks.onSfx('escape');
       const ex = maze3d.exitWorld();
-      burst(reduced ? 24 : 46, ex.x, 2.0, ex.z, CONFETTI, B_CONFETTI);
-      burst(reduced ? 18 : 34, ex.x, 1.2, ex.z, C_GLITTER, B_GLITTER, additive);
+      // (px, pz): unit vector along the wall; the cannons stand either side of the arch, inside the maze
+      const px = -fz;
+      const pz = fx;
+      const inX = ex.x - fx * 0.5;
+      const inZ = ex.z - fz * 0.5;
+      if (v < 2) {
+        // crossed streams: each cannon fires up and over the arch towards the other
+        const n = v === 0 ? 20 : 26;
+        const push = v === 0 ? 1.5 : 2.1;
+        burst(n, inX + px * 1.05, 0.5, inZ + pz * 1.05, CONFETTI, B_CONFETTI, soft, -px * push - fx * 0.7, -pz * push - fz * 0.7);
+        burst(n, inX - px * 1.05, 0.5, inZ - pz * 1.05, CONFETTI, B_CONFETTI, soft, px * push - fx * 0.7, pz * push - fz * 0.7);
+        burst(v === 0 ? 14 : 20, ex.x - fx * 0.3, 1.3, ex.z - fz * 0.3, C_GLITTER, B_GLITTER, additive);
+      } else {
+        // the last one bursts high over the arch and rains down on him
+        burst(34, inX - fx * 0.4, 3.5, inZ - fz * 0.4, CONFETTI, B_SHOWER, soft, -fx * 0.5, -fz * 0.5);
+        burst(22, inX, 2.9, inZ, C_GLITTER, B_GLITTER, additive);
+      }
     }
     if (t > 0.72 && t - dt <= 0.72) mascot.celebrate(reduced);
-    // camera: look at the arch from inside the cell, gently orbiting toward Pebble's front
-    const orbit = reduced ? 0 : Math.sin(clamp((t - 0.5) / (total - 0.5), 0, 1) * Math.PI * 0.5) * 0.35;
-    res.yaw = exitYaw + orbit;
-    // distances are measured from the exit cell centre (see frame())
-    res.back = lerp(BACK, 3.1, clamp(t / 0.8, 0, 1));
-    res.look = lerp(2.2, 0.6, clamp((t - 0.4) / 0.6, 0, 1));
     if (!escape.done && t >= total) {
       escape.done = true;
       running = false;
@@ -855,9 +988,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       stepRun(dt);
       const e = stepEscape(dtReal);
       camYaw = e.yaw;
-      if (escape?.arrived) {
+      if (escape?.arrived && e.yaw !== null) {
         back = e.back;
         look = e.look;
+        lift = e.lift;
       }
       // a quick side angle for jumps and rolls; a death is watched from straight behind, a step back
       side = death ? 0.3 : pose.action !== 'none' ? 1 : 0;
@@ -877,14 +1011,17 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     }
     if (back >= 0) f.back = back;
     if (look >= 0) f.lookAhead = look;
-    if (escape?.arrived && maze) {
-      // anchor the celebration camera on the exit cell so the arch never pushes it into the walls
+    let escapeCut = false;
+    if (escape?.arrived && escapeShot.yaw !== null) {
+      // the celebration shot turns about Pebble himself (walls only ever shorten it) and aims at him
       f.cine = true;
       f.peek = 0;
-      f.x = maze.exit.x * CELL;
-      f.z = maze.exit.y * CELL;
+      f.hop = 0;
+      f.trailYaw = undefined;
+      f.moving = false;
+      escapeCut = escapeShot.cut;
     }
-    if (heroCut) rig.snap(f, grid);
+    if (heroCut || escapeCut) rig.snap(f, grid);
     else rig.update(dtReal, f, grid, reduced);
     const gw = rig.ghost();
     maze3d?.ghostWall(gw.x, gw.z, gw.alongX, gw.k);
