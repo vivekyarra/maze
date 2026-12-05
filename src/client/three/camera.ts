@@ -62,15 +62,23 @@ const HORIZON_MARGIN = 6 * DEG;
 const FRAME_K = 0.55;
 /** ...a little lower on wide screens and when the camera is squeezed in close. */
 const FRAME_K_WIDE = 0.64;
-const FRAME_K_CLOSE = 0.72;
+const FRAME_K_CLOSE = 0.8;
+const FRAME_K_CLOSE_WIDE = 0.74;
 /** Wide (landscape) views ride higher, so the corridor opens up and the sky shows over the walls. */
 const CAM_HEIGHT_WIDE = 3.1;
 /** Squeezed against a wall (dead end, corner): crane up by up to this much and widen the lens. */
-const CLOSE_RAISE = 1.6;
-const CLOSE_FOV = 12;
+const CLOSE_RAISE = 2.3;
+const CLOSE_RAISE_WIDE = 1.7;
+const CLOSE_FOV = 20;
 const CLOSE_FOV_WIDE = 16;
+/** Orbiting to / from the hero shot past a side wall: arc up and over Pebble instead of brushing past him. */
+const HERO_ARC = 2.4;
 /** The camera never comes closer to Pebble than this (it would be inside his head). */
 const MIN_DIST = 0.95;
+/** Swinging round a corner the line of sight keeps this far off the corner post (Pebble's whole body stays in view). */
+const SWING_CLEAR = 0.4;
+/** ...and never comes closer to it than this. */
+const SWING_MIN = 0.3;
 const FRONT_MAX = 6.4;
 const HERO_BACK = 2.5;
 const HERO_H = 1.0;
@@ -87,6 +95,7 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   let heightS = CAM_HEIGHT;
   let aimS = 0;
   let closeS = 0;
+  let pushS = 0;
   let baseFov = camera.fov;
   let wasScripted = false;
   let shakeAmt = 0;
@@ -102,13 +111,13 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   const ovPos = new Vector3();
   const ovLook = new Vector3();
 
-  const clampDist = (x: number, z: number, bx: number, bz: number, grid: Grid | null, want: number): number => {
+  const clampDist = (x: number, z: number, bx: number, bz: number, grid: Grid | null, want: number, far = 0.21): number => {
     if (!grid) return want;
     const step = 0.06;
     for (let d = 0.3; d <= want; d += step) {
       // near Pebble the ray only has to clear the wall; further out it must leave room for his body
       // (so a corner post never slices him in half)
-      if (!grid.pointFree(x + bx * d, z + bz * d, d < 0.9 ? 0.18 : 0.21)) return Math.max(0.35, d - step);
+      if (!grid.pointFree(x + bx * d, z + bz * d, d < 0.9 ? 0.18 : far)) return Math.max(0.35, d - step);
     }
     return want;
   };
@@ -145,29 +154,57 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     let yawTarget = (he > 0 ? inp.yaw : follow) + sideK + Math.PI * he;
     if (!scripted && he <= 0) yawTarget = roomyYaw(inp.x, inp.z, yawTarget, grid, MIN_DIST + 0.12);
     const want = lerp(inp.back ?? BACK, HERO_BACK, he);
+    let there = want;
     if (instant || he > 0) yaw = yawTarget;
     else {
       let rate = inp.trailYaw === undefined ? 5.5 : 8;
+      let room = want;
       if (!scripted && grid) {
         // the eased swing is about to drag the camera across a wall or corner post while the
-        // place it is heading for has room: hurry up instead of squeezing in on Pebble
-        const here = clampDist(inp.x, inp.z, Math.sin(yaw), Math.cos(yaw), grid, want);
-        const there = clampDist(inp.x, inp.z, Math.sin(yawTarget), Math.cos(yawTarget), grid, want);
-        rate += 34 * clamp((there - here) / want, 0, 1);
+        // place it is heading for has room: hurry up instead of squeezing in on Pebble. The nearer
+        // the post comes to the line of sight the harder it pushes (so the swing speeds up smoothly).
+        there = clampDist(inp.x, inp.z, Math.sin(yawTarget), Math.cos(yawTarget), grid, want, SWING_CLEAR);
+        room = clampDist(inp.x, inp.z, Math.sin(yawTarget), Math.cos(yawTarget), grid, want, SWING_MIN) * 0.97;
+        let push = 0;
+        for (let m = 0; m < 4; m++) {
+          if (clampDist(inp.x, inp.z, Math.sin(yaw), Math.cos(yaw), grid, want, SWING_MIN + 0.06 + m * 0.1) < room) push += 0.25;
+        }
+        pushS += (push - pushS) * damp(24, dt);
+        // (turning on the spot there is no rush: he is not running off round a corner)
+        rate += (inp.trailYaw === undefined ? 22 : 56) * pushS * (0.4 + 0.6 * pushS);
       }
       yaw += wrapAngle(yawTarget - yaw) * damp(rate, dt);
+      if (!scripted && grid && inp.trailYaw !== undefined) {
+        // Round a corner the place to be (back along his trail) sweeps round faster than an eased
+        // swing can follow, and a lagging camera is pushed in on Pebble by the wall of the corridor
+        // he has just entered. The hurry above keeps the swing clear of the corner post; this is
+        // the backstop: the camera is never allowed to lag so far that the post takes its room.
+        if (clampDist(inp.x, inp.z, Math.sin(yaw), Math.cos(yaw), grid, want, SWING_MIN) < room) {
+          const delta = wrapAngle(yawTarget - yaw);
+          let lo = 0;
+          let hi = 1;
+          for (let i = 0; i < 7; i++) {
+            const mid = (lo + hi) / 2;
+            const y = yaw + delta * mid;
+            if (clampDist(inp.x, inp.z, Math.sin(y), Math.cos(y), grid, want, SWING_MIN) >= room) hi = mid;
+            else lo = mid;
+          }
+          yaw += delta * hi;
+        }
+      }
     }
     const bx = Math.sin(yaw);
     const bz = Math.cos(yaw);
     const ahead = inp.lookAhead ?? LOOK_AHEAD;
     const maxD = inp.noClip ? want : clampDist(inp.x, inp.z, bx, bz, grid, want);
     if (instant) dist = maxD;
-    else if (maxD < dist) dist += (maxD - dist) * damp(22, dt);
+    else if (maxD < dist) dist = maxD; // a wall: never eased (the camera would be behind it for a few frames)
     else dist += (maxD - dist) * damp(4.5, dt);
     const close = clamp((want - dist) / want, 0, 1);
     // squeezed in close: widen the lens a little so Pebble does not balloon (eased, never in the hero shot)
-    const closeT = scripted ? 0 : close * (1 - he);
-    closeS = instant ? closeT : closeS + (closeT - closeS) * damp(closeT > closeS ? 20 : 4, dt);
+    // (also when the place it is swinging round to is squeezed: it cranes up before it gets there)
+    const closeT = scripted ? 0 : (inp.trailYaw === undefined ? Math.max(close, 1 - there / want) : close) * (1 - he);
+    closeS = instant ? closeT : closeS + (closeT - closeS) * damp(closeT > closeS ? 16 : 4, dt);
     const wide = clamp((camera.aspect - 1) / 0.6, 0, 1);
     // (only when really squeezed: a little less room than usual, as at the start gate, changes nothing)
     const closeE = smoothstep(0.42, 0.85, closeS);
@@ -242,13 +279,13 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     const d = Math.max(MIN_DIST, dist);
     const bodyY = 0.5 + inp.hop * 0.5;
     const hop = inp.hop * 0.35;
-    const frameK = lerp(lerp(FRAME_K, FRAME_K_WIDE, wide), FRAME_K_CLOSE, closeE);
+    const frameK = lerp(lerp(FRAME_K, FRAME_K_WIDE, wide), lerp(FRAME_K_CLOSE, FRAME_K_CLOSE_WIDE, wide), closeE);
     // squeezed (a wall right behind him): crane up and look down over him instead of zooming in
     let hc =
       lerp(CAM_HEIGHT, CAM_HEIGHT_WIDE, wide * (1 - closeS)) +
       hop +
       Math.max(wallK * 0.55, peekK * 0.6) * (1 - close) +
-      CLOSE_RAISE * closeE;
+      lerp(CLOSE_RAISE, CLOSE_RAISE_WIDE, wide) * closeE;
     // tilt wanted by the situation: a wall / a trap ahead tips the view down a little
     let pitch = PITCH_OPEN + Math.max(wallK * 9 * DEG, peekK * 9 * DEG);
     // tilt needed to keep Pebble in frame from this close
@@ -264,10 +301,10 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
       heightS = hc;
     } else {
       // tip down / come down quickly when the walls close in (Pebble must not slip out of frame), relax slowly
-      pitchS += (pitch - pitchS) * damp(pitch > pitchS ? 18 : 6, dt);
-      heightS += (hc - heightS) * damp(hc < heightS ? 18 : lerp(6, 16, closeE), dt);
+      pitchS += (pitch - pitchS) * damp(pitch > pitchS ? 28 : 6, dt);
+      heightS += (hc - heightS) * damp(hc < heightS ? 18 : lerp(6, 24, closeE), dt);
     }
-    const camY = lerp(heightS, HERO_H + hop, he) + inp.lift;
+    const camY = lerp(heightS, HERO_H + hop, he) + inp.lift + HERO_ARC * Math.sin(Math.PI * he) * close;
     pos.set(inp.x + bx * d + rx * sh, camY, inp.z + bz * d + rz * sh);
     // aim at a point a little ahead of Pebble on his own heading: he stays in frame through
     // corners (the camera is still back in the corridor he came from) and the view leads into turns
@@ -275,13 +312,16 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     const ax = inp.x - Math.sin(inp.yaw) * lead + rx * sh * 0.5 - pos.x;
     const az = inp.z - Math.cos(inp.yaw) * lead + rz * sh * 0.5 - pos.z;
     const aim = Math.atan2(ax, az);
-    aimS = instant ? aim : aimS + wrapAngle(aim - aimS) * damp(12, dt);
+    // (a hurried swing takes the aim with it, or he would slide out of the picture)
+    aimS = instant ? aim : aimS + wrapAngle(aim - aimS) * damp(lerp(12, 32, pushS), dt);
     const reach = 6;
     const lx = pos.x + Math.sin(aimS) * reach * Math.cos(pitchS);
     const ly = pos.y - Math.sin(pitchS) * reach;
     const lz = pos.z + Math.cos(aimS) * reach * Math.cos(pitchS);
     // hero shot: the camera has orbited round to his front and looks straight at him
-    look.set(lerp(lx, inp.x, he), lerp(ly, 0.66 + inp.hop * 0.5, he), lerp(lz, inp.z, he));
+    // (the aim stays on him for most of the orbit, so he never slides out of the picture on the way round)
+    const hl = 1 - (1 - he) * (1 - he) * (1 - he);
+    look.set(lerp(lx, inp.x, hl), lerp(ly, 0.66 + inp.hop * 0.5, hl), lerp(lz, inp.z, hl));
     lookS.copy(look);
   };
 

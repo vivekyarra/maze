@@ -370,6 +370,7 @@ export const createMascot = (): Mascot => {
   const heldPitch: [number, number] = [0, 0];
   const heldArm: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
   let heldK = 0;
+  let heldDur = 0.14;
 
   /** Stretches a unit cylinder from a (top) to b (bottom). */
   const segment = (m: Mesh, a: Vector3, b: Vector3): void => {
@@ -660,6 +661,11 @@ export const createMascot = (): Mascot => {
           arm.rotation.z = lerp(arm.rotation.z, -side * 0.38, curl);
           elbow.rotation.x = lerp(elbow.rotation.x, 1.5, curl);
         }
+        // popping out of the ball he lands on both feet (not mid-stride on one long leg)
+        if (u > 0.5) {
+          footPos[i]?.set(side * STANCE_X, FOOT_Y, i === 0 ? 0.05 : -0.04);
+          footPitch[i] = 0;
+        }
         // feet tuck against the ball and spin with it
         tmpA.set(side * 0.15, -0.26, -0.13).applyAxisAngle(XAXIS, spinX);
         tmpA.y += ballR;
@@ -672,6 +678,7 @@ export const createMascot = (): Mascot => {
     // landing: carry the limbs from where the jump / roll left them back into the gait
     if (pose.action !== 'none') {
       heldK = 1;
+      heldDur = pose.action === 'roll' ? 0.2 : 0.14;
       for (let i = 0; i < 2; i++) {
         const fp = footPos[i];
         if (fp) heldFoot[i]?.copy(fp);
@@ -681,7 +688,7 @@ export const createMascot = (): Mascot => {
         heldArm[i * 3 + 2] = elbows[i]?.rotation.x ?? 0;
       }
     } else if (heldK > 0) {
-      heldK = Math.max(0, heldK - dt / 0.14);
+      heldK = Math.max(0, heldK - dt / heldDur);
       const w = smooth01(heldK);
       for (let i = 0; i < 2; i++) {
         const hf = heldFoot[i];
