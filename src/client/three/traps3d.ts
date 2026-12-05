@@ -11,6 +11,7 @@ import {
   CylinderGeometry,
   DoubleSide,
   Float32BufferAttribute,
+  IcosahedronGeometry,
   Group,
   LatheGeometry,
   Material,
@@ -35,7 +36,7 @@ import type { RunnerTrap } from '../../shared/maze/types';
 import type { TrapType } from '../../shared/rules';
 import type { Grid } from '../engine/grid';
 import { CELL, PROP_K, WALL_T, clamp, damp, easeOutBack, makeRng, smoothstep } from './constants';
-import type { Particles, ParticleSpec } from './particles';
+import { createParticles, SHAPE_CHUNK, SHAPE_LEAF, SHAPE_SMOKE, SHAPE_SOFT, SHAPE_STAR, type Particles, type ParticleShape, type ParticleSpec } from './particles';
 import { createTrapSticker, unitsPerPixel, type CanvasSprite } from './sprites';
 import { PIT_R } from './maze3d';
 import { grassSet, pitLipTexture, pitWallTexture, radialTexture } from './textures';
@@ -69,6 +70,15 @@ type Assets = {
   fireTime: { value: number };
   logs: BufferGeometry;
   logMat: Material;
+  coals: BufferGeometry;
+  coalMat: MeshBasicMaterial;
+  wallGlow: BufferGeometry;
+  wallGlowMat: MeshBasicMaterial;
+  pitLip: BufferGeometry;
+  pitRubble: BufferGeometry;
+  pitBlades: BufferGeometry;
+  soilMat: Material;
+  bladeMat: Material;
   pitWall: BufferGeometry;
   pitWallMat: Material;
   pitFloor: BufferGeometry;
@@ -77,15 +87,13 @@ type Assets = {
   pitEdgeMat: Material;
   pitMound: BufferGeometry;
   pitMoundMat: Material;
-  stones: BufferGeometry;
-  stoneMat: Material;
   cap: BufferGeometry;
   capMat: Material;
   /** turf texture clones owned by the cap (their images are shared and must not be disposed) */
   capMaps: Texture[];
   scorch: BufferGeometry;
   scorchMat: Material;
-  fireGlowMat: Material;
+  fireGlowMat: MeshBasicMaterial;
   pit: BufferGeometry;
   pitMat: Material;
   rim: BufferGeometry;
@@ -111,6 +119,25 @@ const colorize = (g: BufferGeometry, fn: (y: number, i: number) => Color): Buffe
     cols.push(c.r, c.g, c.b);
   }
   g.setAttribute('color', new Float32BufferAttribute(cols, 3));
+  return g;
+};
+
+/** Tube along a curve whose radius follows `rad(t)` (TubeGeometry rings rescaled about the centreline). */
+const taperedTube = (curve: CatmullRomCurve3, segs: number, sides: number, rad: (t: number) => number): BufferGeometry => {
+  const g = new TubeGeometry(curve, segs, 1, sides, false);
+  const pos = g.getAttribute('position');
+  const c = new Vector3();
+  const v = new Vector3();
+  for (let i = 0; i <= segs; i++) {
+    curve.getPointAt(i / segs, c);
+    const r = rad(i / segs);
+    for (let j = 0; j <= sides; j++) {
+      const k = i * (sides + 1) + j;
+      v.fromBufferAttribute(pos, k).sub(c).multiplyScalar(r).add(c);
+      pos.setXYZ(k, v.x, v.y, v.z);
+    }
+  }
+  g.computeVertexNormals();
   return g;
 };
 
@@ -165,28 +192,32 @@ void main() {
   float x = vUv.x * 2.0 - 1.0;
   float y = vUv.y;
   float t = uTime + uSeed * 7.0;
-  // turbulence scrolling upward: slow billows + fast licks
+// turbulence scrolling upward: slow billows + fast licks
   float n1 = fbm(vec2(x * 1.7 + uSeed * 3.0, y * 2.0 - t * 2.1));
   float n2 = fbm(vec2(x * 4.2 - uSeed * 5.0, y * 3.6 - t * 3.7));
   x += (n1 - 0.5) * 0.6 * (0.15 + y);
   // separate tongues: the flame height varies across the sheet and wanders over time
   float tongue = 0.5 + 0.5 * sin(x * 5.6 + uSeed * 6.0 + sin(t * 2.1 + x * 2.7) * 0.9);
-  float hgt = mix(0.5, 1.0, tongue * tongue) * (1.0 - 0.5 * x * x);
+  float hgt = mix(0.45, 1.0, tongue * tongue) * (1.0 - 0.5 * x * x);
   float yy = y / max(hgt, 0.05);
   float side = 1.0 - smoothstep(0.42, 0.92, abs(x) + y * 0.18);
   float f = (1.0 - yy) * 1.12 * side * (1.0 - 0.35 * x * x);
-  // erode the upper part into licking tips
-  f += (n2 - 0.56) * 1.05 * smoothstep(0.08, 0.85, yy) * side;
-  f *= smoothstep(0.0, 0.06, y);
+  // erode the upper part into licking, detaching tips
+  f += (n2 - 0.56) * 1.25 * smoothstep(0.05, 0.8, yy) * side;
+  f *= smoothstep(0.0, 0.05, y);
   f = clamp(f, 0.0, 1.0);
-  // deep red tips -> red-orange -> orange -> yellow -> small hot core (the only part that blooms)
-  vec3 col = mix(vec3(0.55, 0.03, 0.0), vec3(0.98, 0.2, 0.02), smoothstep(0.04, 0.26, f));
-  col = mix(col, vec3(1.0, 0.5, 0.04), smoothstep(0.24, 0.5, f));
-  col = mix(col, vec3(1.0, 0.8, 0.2), smoothstep(0.5, 0.78, f));
-  col = mix(col, vec3(1.0, 0.95, 0.62) * 1.25, smoothstep(0.86, 1.0, f));
-  float alpha = smoothstep(0.02, 0.24, f);
-  if (alpha < 0.01) discard;
-  gl_FragColor = vec4(col * uIntensity, alpha);
+  // heat: bright filaments with darker veins between them, hottest low in the body
+  float heat = f * (0.62 + 0.75 * n2) * (1.08 - 0.3 * y);
+  // black-body ramp (linear, HDR core feeds the bloom): dull red -> red-orange -> orange -> yellow -> white
+  vec3 col = mix(vec3(0.45, 0.03, 0.0), vec3(1.0, 0.22, 0.01), smoothstep(0.02, 0.16, heat));
+  col = mix(col, vec3(1.1, 0.5, 0.04), smoothstep(0.14, 0.32, heat));
+  col = mix(col, vec3(1.25, 0.88, 0.2), smoothstep(0.3, 0.52, heat));
+  col = mix(col, vec3(1.7, 1.5, 0.95), smoothstep(0.58, 0.88, heat));
+  float glow = smoothstep(0.0, 0.3, f);
+  if (glow < 0.01) discard;
+  // premultiplied: flame is glowing gas, only its dense body hides what is behind it
+  float cover = glow * mix(0.35, 0.92, smoothstep(0.1, 0.6, f));
+  gl_FragColor = vec4(col * glow * uIntensity, cover);
 }`;
 
 const buildAssets = (): Assets => {
@@ -223,40 +254,68 @@ const buildAssets = (): Assets => {
         vertexShader: FLAME_VERT,
         fragmentShader: FLAME_FRAG,
         transparent: true,
+        premultipliedAlpha: true,
         depthWrite: false,
         side: DoubleSide,
       }),
     ),
   );
-  // charred logs / ember bed
+  // charred logs laid across each other over a bed of live coals
   const logParts: BufferGeometry[] = [];
   const lrnd = makeRng(17);
-  for (let i = 0; i < 6; i++) {
-    const g = new CylinderGeometry(0.045, 0.05, 0.75 + lrnd() * 0.3, 6);
-    g.rotateZ(Math.PI / 2);
-    g.rotateY((i / 6) * Math.PI + lrnd() * 0.4);
-    g.translate((lrnd() - 0.5) * 0.3, 0.05 + (i % 2) * 0.05, (lrnd() - 0.5) * 0.3);
+  for (let i = 0; i < 5; i++) {
+    const len = 0.8 + lrnd() * 0.35;
+    const g = new CylinderGeometry(0.06 + lrnd() * 0.025, 0.075 + lrnd() * 0.025, len, 8, 3);
+    // knotty, slightly bent
+    const lp = g.getAttribute('position');
+    for (let k = 0; k < lp.count; k++) lp.setX(k, lp.getX(k) + Math.sin(lp.getY(k) * 5 + i) * 0.02);
+    g.rotateZ(Math.PI / 2 + (lrnd() - 0.5) * 0.5);
+    g.rotateY((i / 5) * Math.PI + lrnd() * 0.5);
+    g.translate((lrnd() - 0.5) * 0.3, 0.09 + (i % 3) * 0.07, (lrnd() - 0.5) * 0.3);
+    // charcoal, with ash-grey and a glowing underside
+    const ash = lrnd() < 0.25;
+    colorize(g, (y) => a.set('#ff5a14').lerp(b.set(ash ? '#3a3531' : '#120d0a'), smoothstep(0.0, 0.07, y)).clone());
     logParts.push(g);
   }
   const logs = keep(mergeGeometries(logParts));
   for (const g of logParts) g.dispose();
-  const logMat = keepM(
-    new MeshStandardMaterial({ color: '#2b1d16', roughness: 0.9, emissive: '#ff4a12', emissiveIntensity: 0.7 }),
-  );
-  const scorch = keep(new CircleGeometry(0.82, 28));
+  const logMat = keepM(new MeshStandardMaterial({ vertexColors: true, roughness: 1, emissive: '#ff3c0a', emissiveIntensity: 0.06 }));
+  const coalParts: BufferGeometry[] = [];
+  for (let i = 0; i < 30; i++) {
+    const ang = lrnd() * Math.PI * 2;
+    const r = Math.sqrt(lrnd()) * 0.5;
+    const g = new IcosahedronGeometry(0.022 + lrnd() * 0.03, 1);
+    g.scale(1.2, 0.7, 1);
+    g.rotateY(lrnd() * 3);
+    g.translate(Math.cos(ang) * r, 0.03, Math.sin(ang) * r);
+    // each coal its own heat: crusted black, deep red, orange, a few yellow-white
+    const k = lrnd() * 0.75 + (1 - r * 1.3) * 0.35;
+    const heat = k < 0.16 ? '#3a1408' : k < 0.5 ? '#c8300a' : k < 0.85 ? '#ff6a12' : '#ffc65a';
+    colorize(g, (y) => a.set(heat).multiplyScalar(0.7 + clamp(y / 0.06, 0, 1) * 0.5).clone());
+    coalParts.push(g);
+  }
+  const coals = keep(mergeGeometries(coalParts));
+  for (const g of coalParts) g.dispose();
+  const coalMat = keepM(new MeshBasicMaterial({ vertexColors: true, toneMapped: false }));
+  const scorch = keep(new CircleGeometry(0.86, 28));
   scorch.rotateX(-Math.PI / 2);
+  // burnt ground: charcoal heart, ash ring, singed turf fading out
   const scorchTex = radialTexture([
-    [0, 'rgba(70,30,12,0.85)'],
-    [0.55, 'rgba(110,52,20,0.55)'],
-    [1, 'rgba(120,70,30,0)'],
+    [0, 'rgba(14,10,8,0.96)'],
+    [0.42, 'rgba(24,17,12,0.92)'],
+    [0.6, 'rgba(38,30,24,0.8)'],
+    [0.72, 'rgba(44,32,18,0.6)'],
+    [0.88, 'rgba(84,70,26,0.3)'],
+    [1, 'rgba(90,80,30,0)'],
   ]);
   const scorchMat = keepM(
     new MeshBasicMaterial({ map: scorchTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }),
   );
   const fireGlowTex = radialTexture([
-    [0, 'rgba(255,170,60,0.4)'],
-    [0.5, 'rgba(255,120,40,0.25)'],
-    [1, 'rgba(255,100,30,0)'],
+    [0, 'rgba(255,150,50,0.42)'],
+    [0.3, 'rgba(255,110,30,0.2)'],
+    [0.65, 'rgba(255,90,20,0.06)'],
+    [1, 'rgba(255,80,20,0)'],
   ]);
   const fireGlowMat = keepM(
     new MeshBasicMaterial({
@@ -267,16 +326,33 @@ const buildAssets = (): Assets => {
       toneMapped: false,
     }),
   );
+  // firelight on the corridor walls: a half disc of warm light rising from the foot of the wall
+  // (shares the ground glow's texture, which is disposed with that material)
+  const wallGlow = keep(new PlaneGeometry(1, 1));
+  wallGlow.translate(0, 0.5, 0);
+  {
+    const uv = wallGlow.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setY(i, 0.5 + uv.getY(i) * 0.5);
+  }
+  const wallGlowMat = new MeshBasicMaterial({
+    map: fireGlowTex,
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+    toneMapped: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  });
   // hole
   const pit = keep(new CircleGeometry(0.74 * PROP_K, 36));
   pit.rotateX(-Math.PI / 2);
   const pitTex = radialTexture(
     [
       [0, '#000000'],
-      [0.55, '#050302'],
-      [0.78, '#1d140d'],
-      [0.9, 'rgba(70,48,30,0.85)'],
-      [1, 'rgba(120,90,60,0)'],
+      [0.62, '#020101'],
+      [0.82, '#140d08'],
+      [0.92, 'rgba(52,36,22,0.9)'],
+      [1, 'rgba(90,66,40,0)'],
     ],
     256,
   );
@@ -289,7 +365,7 @@ const buildAssets = (): Assets => {
   const rimMat = keepM(new MeshStandardMaterial({ color: '#6b5238', roughness: 1, flatShading: true }));
   // real pit (floor is cut under hole-looking traps): dark shaft + soft dirt edge + stones
   const PIT_DEPTH = 2.6;
-  const pitWall = keep(new CylinderGeometry(PIT_R, PIT_R * 0.78, PIT_DEPTH, 40, 1, true));
+  const pitWall = keep(new CylinderGeometry(PIT_R, PIT_R * 0.86, PIT_DEPTH, 40, 1, true));
   pitWall.translate(0, -PIT_DEPTH / 2, 0);
   const pitWallTex = pitWallTexture();
   const pitWallMat = keepM(new MeshBasicMaterial({ map: pitWallTex, side: BackSide }));
@@ -305,12 +381,12 @@ const buildAssets = (): Assets => {
     new MeshLambertMaterial({ map: edgeTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }),
   );
   // heaped spoil around the mouth: gives the pit a silhouette from down the corridor
-  const mound = new TorusGeometry(PIT_R + 0.17, 0.15, 7, 44);
+  const mound = new TorusGeometry(PIT_R + 0.15, 0.12, 7, 44);
   mound.rotateX(-Math.PI / 2);
   {
     const mp = mound.getAttribute('position');
     const mr = makeRng(41);
-    const bumps = Array.from({ length: 12 }, () => 0.55 + mr() * 0.75);
+    const bumps = Array.from({ length: 14 }, () => (mr() < 0.3 ? 0.05 : 0.3 + mr() * 0.8));
     for (let i = 0; i < mp.count; i++) {
       const x = mp.getX(i);
       const z = mp.getZ(i);
@@ -318,27 +394,167 @@ const buildAssets = (): Assets => {
       const f = ((ang / (Math.PI * 2) + 1) % 1) * bumps.length;
       const i0 = Math.floor(f) % bumps.length;
       const k = lerpN(bumps[i0] ?? 1, bumps[(i0 + 1) % bumps.length] ?? 1, f - Math.floor(f));
-      mp.setY(i, Math.max(-0.02, mp.getY(i) * 0.62 * k));
+      mp.setY(i, Math.max(-0.02, mp.getY(i) * 0.5 * k));
     }
     mound.computeVertexNormals();
   }
-  colorize(mound, (y) => a.set('#4a3320').lerp(b.set('#8a6a44'), clamp(y / 0.1, 0, 1)).clone());
+  colorize(mound, (y) => a.set('#21170d').lerp(b.set('#4d3d2a'), clamp(y / 0.07, 0, 1)).clone());
   const stoneParts: BufferGeometry[] = [];
   const srnd = makeRng(23);
-  for (let i = 0; i < 16; i++) {
-    const ang = (i / 16) * Math.PI * 2 + srnd() * 0.3;
-    const r = PIT_R + 0.03 + srnd() * 0.2;
-    const g = new SphereGeometry(0.035 + srnd() * 0.075, 6, 5);
+  for (let i = 0; i < 7; i++) {
+    const ang = (i / 7) * Math.PI * 2 + srnd() * 0.6;
+    const r = PIT_R + 0.05 + srnd() * 0.22;
+    const g = new IcosahedronGeometry(0.04 + srnd() * 0.05, 1);
     g.scale(1.2 + srnd() * 0.5, 0.62, 1);
     g.rotateY(srnd() * 3);
-    g.translate(Math.cos(ang) * r, 0.01, Math.sin(ang) * r);
+    g.translate(Math.cos(ang) * r, 0.015, Math.sin(ang) * r);
     stoneParts.push(g);
   }
+  // --- the broken mouth: a ragged lip of turf and topsoil overhanging the shaft, clods, roots, grass ---
+  const lipN = 72;
+  const lrn = makeRng(301);
+  const bite = Array.from({ length: 9 }, () => lrn());
+  const lipR: number[] = [];
+  const lipDrop: number[] = [];
+  for (let i = 0; i < lipN; i++) {
+    const ang = (i / lipN) * Math.PI * 2;
+    const f = (i / lipN) * bite.length;
+    const i0 = Math.floor(f) % bite.length;
+    const big = lerpN(bite[i0] ?? 0, bite[(i0 + 1) % bite.length] ?? 0, smoothstep(0, 1, f - Math.floor(f)));
+    // overhangs up to ~17% of the radius, bitten back to the cut where a slab has fallen in
+    lipR.push(PIT_R * (0.83 + 0.15 * big + 0.03 * Math.sin(ang * 13 + 1) + 0.025 * (lrn() - 0.5)));
+    lipDrop.push(0.07 + 0.16 * lrn() * (1.2 - big));
+  }
+  const lipPos: number[] = [];
+  const lipCol: number[] = [];
+  const pushV = (r: number, y: number, ang: number, c: Color): void => {
+    lipPos.push(Math.cos(ang) * r, y, Math.sin(ang) * r);
+    lipCol.push(c.r, c.g, c.b);
+  };
+  const cTop = new Color();
+  const cIn = new Color();
+  const cLow = new Color();
+  for (let i = 0; i < lipN; i++) {
+    const j = (i + 1) % lipN;
+    const a0 = (i / lipN) * Math.PI * 2;
+    const a1 = ((i + 1) / lipN) * Math.PI * 2;
+    const r0 = lipR[i] ?? PIT_R;
+    const r1 = lipR[j] ?? PIT_R;
+    const d0 = lipDrop[i] ?? 0.1;
+    const d1 = lipDrop[j] ?? 0.1;
+    const out = PIT_R + 0.07;
+    const tone = 0.8 + lrn() * 0.4;
+    cTop.set('#3d2d1c').multiplyScalar(tone);
+    cIn.set('#2b1e10').multiplyScalar(tone);
+    cLow.set('#0a0604');
+    // top face (just above the turf, sagging towards the edge); wound so it faces up
+    pushV(out, 0.016, a0, cTop);
+    pushV(out, 0.016, a1, cTop);
+    pushV(r0, -0.012, a0, cIn);
+    pushV(out, 0.016, a1, cTop);
+    pushV(r1, -0.012, a1, cIn);
+    pushV(r0, -0.012, a0, cIn);
+    // broken face hanging into the shaft (faces the centre)
+    pushV(r0, -0.012, a0, cIn);
+    pushV(r1, -0.012, a1, cIn);
+    pushV(r0 + 0.05, -d0, a0, cLow);
+    pushV(r1, -0.012, a1, cIn);
+    pushV(r1 + 0.05, -d1, a1, cLow);
+    pushV(r0 + 0.05, -d0, a0, cLow);
+  }
+  const lipGeo = new BufferGeometry();
+  lipGeo.setAttribute('position', new Float32BufferAttribute(lipPos, 3));
+  lipGeo.setAttribute('color', new Float32BufferAttribute(lipCol, 3));
+  lipGeo.computeVertexNormals();
+  const pitLip = keep(lipGeo);
+  // clods on and around the lip, a few pale stones, roots torn out of the wall
+  const rubbleParts: BufferGeometry[] = [];
+  const bake = (g: BufferGeometry): void => {
+    const n = g.index ? g.toNonIndexed() : g.clone();
+    n.deleteAttribute('uv');
+    rubbleParts.push(n);
+    g.dispose();
+  };
+  for (let i = 0; i < 26; i++) {
+    const ang = lrn() * Math.PI * 2;
+    const onLip = i < 9;
+    const r = onLip ? PIT_R * (0.9 + lrn() * 0.1) : PIT_R + 0.06 + lrn() * lrn() * 0.42;
+    const g = new IcosahedronGeometry((onLip ? 0.03 : 0.022) + lrn() * 0.05, 0);
+    g.scale(1 + lrn() * 0.6, 0.6 + lrn() * 0.3, 1);
+    g.rotateY(lrn() * 3);
+    g.translate(Math.cos(ang) * r, onLip ? 0.0 : 0.012, Math.sin(ang) * r);
+    const tone = 0.75 + lrn() * 0.5;
+    colorize(g, (y) => a.set('#2a1b0e').lerp(b.set('#5a4127'), clamp(y / 0.04, 0, 1)).multiplyScalar(tone).clone());
+    bake(g);
+  }
+  for (const g of stoneParts) {
+    const tone = 0.7 + lrn() * 0.4;
+    colorize(g, (y) => a.set('#3d3a35').lerp(b.set('#6f6a60'), clamp(y / 0.04, 0, 1)).multiplyScalar(tone).clone());
+    bake(g);
+  }
+  for (let i = 0; i < 8; i++) {
+    const ang = (i / 8) * Math.PI * 2 + lrn() * 0.5;
+    const r = (lipR[Math.floor((ang / (Math.PI * 2)) * lipN) % lipN] ?? PIT_R) + 0.03;
+    const from = new Vector3(Math.cos(ang) * r, -0.05 - lrn() * 0.08, Math.sin(ang) * r);
+    const inw = 0.12 + lrn() * 0.22;
+    const down = 0.14 + lrn() * 0.3;
+    const sway = (lrn() - 0.5) * 0.25;
+    const curve = new CatmullRomCurve3([
+      from,
+      new Vector3(Math.cos(ang + sway * 0.5) * (r - inw * 0.7), from.y - down * 0.3, Math.sin(ang + sway * 0.5) * (r - inw * 0.7)),
+      new Vector3(Math.cos(ang + sway) * (r - inw), from.y - down, Math.sin(ang + sway) * (r - inw)),
+    ]);
+    const thick = 0.012 + lrn() * 0.004;
+    const g = taperedTube(curve, 5, 4, (u) => thick * (1 - u * 0.75));
+    colorize(g, (y) => a.set('#3b2a1a').lerp(b.set('#8c7150'), clamp((y + 0.4) / 0.4, 0, 1)).clone());
+    bake(g);
+  }
+  const pitRubble = keep(mergeGeometries(rubbleParts));
+  for (const g of rubbleParts) g.dispose();
+  const soilMat = keepM(new MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, flatShading: true }));
+  // long grass flopping over the edge and into the dark
+  const bladePos: number[] = [];
+  const bladeCol: number[] = [];
+  const bladeNor: number[] = [];
+  const gBase = new Color('#243d15');
+  const gMid = new Color('#44702a');
+  const gTip = new Color('#93b556');
+  for (let i = 0; i < 170; i++) {
+    const ang = lrn() * Math.PI * 2;
+    const idx = Math.floor((ang / (Math.PI * 2)) * lipN) % lipN;
+    // tufts growing back over the spoil further out; at the edge: thick where the turf still
+    // overhangs, sparse where it has broken away
+    const far = i >= 110;
+    if (!far && (lipR[idx] ?? PIT_R) > PIT_R * 0.93 && lrn() < 0.6) continue;
+    const r = far ? PIT_R + 0.14 + lrn() * 0.24 : PIT_R + 0.02 + lrn() * 0.16;
+    const inward = !far && lrn() < 0.75;
+    const reach = (inward ? -1 : lrn() - 0.4) * (0.12 + lrn() * 0.2);
+    const h = (far ? 0.16 : 0.1) + lrn() * 0.16;
+    const w = 0.014 + lrn() * 0.012;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    const skew = (lrn() - 0.5) * 0.12;
+    const tipY = inward ? h * (0.5 - lrn() * 1.1) : h;
+    const P = (rr: number, y: number, side: number, sk: number): number[] => [ca * rr - sa * (side + sk), y, sa * rr + ca * (side + sk)];
+    const v0 = P(r, 0.01, -w, 0);
+    const v1 = P(r, 0.01, w, 0);
+    const v2 = P(r + reach * 0.45, h, w * 0.6, skew * 0.4);
+    const v3 = P(r + reach * 0.45, h, -w * 0.6, skew * 0.4);
+    const v4 = P(r + reach, tipY, 0, skew);
+    for (const v of [v0, v1, v2, v0, v2, v3, v3, v2, v4]) {
+      bladePos.push(v[0] ?? 0, v[1] ?? 0, v[2] ?? 0);
+      bladeNor.push(0, 1, 0);
+    }
+    for (const c of [gBase, gBase, gMid, gBase, gMid, gMid, gMid, gMid, gTip]) bladeCol.push(c.r, c.g, c.b);
+  }
+  const bladeGeo = new BufferGeometry();
+  bladeGeo.setAttribute('position', new Float32BufferAttribute(bladePos, 3));
+  bladeGeo.setAttribute('color', new Float32BufferAttribute(bladeCol, 3));
+  bladeGeo.setAttribute('normal', new Float32BufferAttribute(bladeNor, 3));
+  const pitBlades = keep(bladeGeo);
+  const bladeMat = keepM(new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }));
   const pitMound = keep(mound);
   const pitMoundMat = keepM(new MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 }));
-  const stones = keep(mergeGeometries(stoneParts));
-  for (const g of stoneParts) g.dispose();
-  const stoneMat = keepM(new MeshStandardMaterial({ color: '#9a948a', roughness: 0.9 }));
   const cap = keep(new CircleGeometry(PIT_R + 0.03, 32));
   cap.rotateX(-Math.PI / 2);
   // same turf as the floor (shared images, own repeat: one texture tile per maze cell)
@@ -373,29 +589,11 @@ const buildAssets = (): Assets => {
   const thornParts: BufferGeometry[] = [];
   const leafParts: BufferGeometry[] = [];
   const trnd = makeRng(99);
-  /** Tube along a curve whose radius follows `rad(t)` (TubeGeometry rings rescaled about the centreline). */
-  const taperedTube = (curve: CatmullRomCurve3, segs: number, sides: number, rad: (t: number) => number): BufferGeometry => {
-    const g = new TubeGeometry(curve, segs, 1, sides, false);
-    const pos = g.getAttribute('position');
-    const c = new Vector3();
-    const v = new Vector3();
-    for (let i = 0; i <= segs; i++) {
-      curve.getPointAt(i / segs, c);
-      const r = rad(i / segs);
-      for (let j = 0; j <= sides; j++) {
-        const k = i * (sides + 1) + j;
-        v.fromBufferAttribute(pos, k).sub(c).multiplyScalar(r).add(c);
-        pos.setXYZ(k, v.x, v.y, v.z);
-      }
-    }
-    g.computeVertexNormals();
-    return g;
-  };
   const addThorn = (p: Vector3, dir: Vector3, len: number, base: number): void => {
     const cone = new ConeGeometry(base, len, 5);
     cone.translate(0, len / 2, 0);
     // pale tip, dark root
-    colorize(cone, (y) => a.set('#5a2c1a').lerp(b.set('#e9d2a0'), clamp(y / len, 0, 1) ** 1.6).clone());
+    colorize(cone, (y) => a.set('#4a2014').lerp(b.set('#d2b07c'), clamp(y / len, 0, 1) ** 1.8).clone());
     const q = new Object3D();
     q.position.copy(p);
     q.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), dir);
@@ -410,7 +608,59 @@ const buildAssets = (): Assets => {
     { apex: 1.02, z: 0.15, twist: 0.09, phase: 4.2, r: 0.065, turns: 6 },
     { apex: 1.22, z: 0.06, twist: 0.16, phase: 1.1, r: 0.045, turns: 7 },
     { apex: 1.08, z: -0.08, twist: 0.15, phase: 5.0, r: 0.04, turns: 8 },
+    // canes in front of and behind the main arch: the thicket has depth, not just a silhouette
+    { apex: 1.12, z: 0.32, twist: 0.12, phase: 3.3, r: 0.05, turns: 5 },
+    { apex: 1.27, z: -0.32, twist: 0.1, phase: 0.6, r: 0.055, turns: 6 },
   ];
+  // bramble foliage: sprays of three serrated-looking leaflets, plus clusters of dark berries
+  const leafPos: number[] = [];
+  const leafCol: number[] = [];
+  const LEAF_TONES = ['#2c5a1e', '#3c7026', '#55872f', '#6f9a3a', '#7a6a28', '#7d4a22'];
+  const lq = new Object3D();
+  const lv = new Vector3();
+  const addLeaflet = (at: Vector3, yaw: number, pitch: number, roll: number, len: number, tone: Color): void => {
+    const w = len * 0.3;
+    // base, left, right, tip, creased midrib
+    const P = [
+      [0, 0, 0],
+      [len * 0.45, 0.02 * len, -w],
+      [len * 0.45, 0.02 * len, w],
+      [len, -0.1 * len, 0],
+      [len * 0.5, -0.08 * len, 0],
+    ];
+    lq.position.copy(at);
+    lq.rotation.set(roll, yaw, pitch, 'YZX');
+    lq.updateMatrix();
+    for (const k of [0, 1, 4, 0, 4, 2, 1, 3, 4, 4, 3, 2]) {
+      const v = P[k] ?? [0, 0, 0];
+      lv.set(v[0] ?? 0, v[1] ?? 0, v[2] ?? 0).applyMatrix4(lq.matrix);
+      leafPos.push(lv.x, lv.y, lv.z);
+      // darker along the midrib, lighter at the edges
+      const sh = k === 4 || k === 0 ? 0.72 : 1.08;
+      leafCol.push(tone.r * sh, tone.g * sh, tone.b * sh);
+    }
+  };
+  const addSpray = (at: Vector3, size: number): void => {
+    const tone = new Color(LEAF_TONES[Math.floor(Math.pow(trnd(), 1.6) * LEAF_TONES.length)] ?? '#3c7026').multiplyScalar(0.85 + trnd() * 0.3);
+    const yaw = trnd() * 6.28;
+    const pitch = (trnd() - 0.35) * 0.9;
+    addLeaflet(at, yaw, pitch, (trnd() - 0.5) * 0.8, size, tone);
+    addLeaflet(at, yaw + 1.0 + trnd() * 0.3, pitch * 0.6, (trnd() - 0.5) * 0.8, size * 0.8, tone);
+    addLeaflet(at, yaw - 1.0 - trnd() * 0.3, pitch * 0.6, (trnd() - 0.5) * 0.8, size * 0.8, tone);
+  };
+  const berryParts: BufferGeometry[] = [];
+  const addBerries = (at: Vector3): void => {
+    const n = 2 + Math.floor(trnd() * 3);
+    for (let i = 0; i < n; i++) {
+      const g = new IcosahedronGeometry(0.03 + trnd() * 0.014, 1);
+      g.translate(at.x + (trnd() - 0.5) * 0.08, at.y - 0.03 - trnd() * 0.06, at.z + (trnd() - 0.5) * 0.08);
+      // ripe black, a few still red
+      const ripe = trnd() < 0.7;
+      colorize(g, (y) => a.set(ripe ? '#1b1024' : '#8e1b23').multiplyScalar(0.8 + clamp((y - at.y + 0.1) * 6, 0, 1) * 0.9).clone());
+      g.deleteAttribute('uv');
+      berryParts.push(g);
+    }
+  };
   const tmpT = new Vector3();
   for (const st of strands) {
     const pts: Vector3[] = [];
@@ -436,17 +686,12 @@ const buildAssets = (): Assets => {
       outward.normalize();
       addThorn(p.addScaledVector(outward, st.r * 0.6), outward, 0.13 + trnd() * 0.12, 0.028 + st.r * 0.22);
     }
-    for (let i = 0; i < 5; i++) {
-      const t = 0.1 + trnd() * 0.8;
+    for (let i = 0; i < 9; i++) {
+      const t = 0.06 + trnd() * 0.88;
       const p = curve.getPointAt(t);
-      const leaf = new SphereGeometry(0.085, 6, 4);
-      leaf.scale(1, 0.18, 0.55);
-      const q = new Object3D();
-      q.position.copy(p).add(new Vector3((trnd() - 0.5) * 0.12, 0.06 + trnd() * 0.06, (trnd() - 0.5) * 0.12));
-      q.rotation.set(trnd() * 1.2 - 0.6, trnd() * 6.3, trnd() * 1.2 - 0.6);
-      q.updateMatrix();
-      leaf.applyMatrix4(q.matrix);
-      leafParts.push(leaf);
+      p.add(new Vector3((trnd() - 0.5) * 0.14, 0.03 + trnd() * 0.08, (trnd() - 0.5) * 0.14));
+      addSpray(p, 0.13 + trnd() * 0.08);
+      if (trnd() < 0.3) addBerries(p);
     }
   }
   // hanging thorny tendrils under the crown so you clearly cannot walk beneath it
@@ -483,20 +728,51 @@ const buildAssets = (): Assets => {
     m.scale(1, 0.7, 1.3);
     m.translate(sideK * (span - 0.05), 0.04, 0);
     vineParts.push(m);
+    // wild canes climbing the wall from each foot and arching back over the path
+    for (let i = 0; i < 4; i++) {
+      const z0 = (i / 3 - 0.5) * 0.7 + (trnd() - 0.5) * 0.15;
+      const hgt = (1.15 + trnd() * 0.75) * PROP_K;
+      const inw = 0.3 + trnd() * 0.35;
+      const dz = (trnd() - 0.5) * 0.7;
+      const sx = sideK * (span - 0.04);
+      const curve = new CatmullRomCurve3([
+        new Vector3(sx, 0, z0),
+        new Vector3(sx - sideK * 0.04, hgt * 0.55, z0 + dz * 0.35),
+        new Vector3(sx - sideK * inw * 0.45, hgt, z0 + dz * 0.75),
+        new Vector3(sx - sideK * inw, hgt * (0.72 + trnd() * 0.14), z0 + dz),
+      ]);
+      const r0 = 0.032 + trnd() * 0.018;
+      vineParts.push(taperedTube(curve, 14, 5, (u) => r0 * (1 - u * 0.7)));
+      for (let k = 0; k < 9; k++) {
+        const t = 0.12 + (k / 9) * 0.86;
+        const p = curve.getPointAt(t);
+        curve.getTangentAt(t, tmpT);
+        const outward = new Vector3(trnd() - 0.5, trnd() - 0.5, trnd() - 0.5).cross(tmpT).normalize();
+        addThorn(p.clone().addScaledVector(outward, r0 * 0.5), outward, 0.09 + trnd() * 0.08, 0.02 + r0 * 0.2);
+        if (k % 2 === 1) addSpray(p.add(new Vector3((trnd() - 0.5) * 0.1, 0.02, (trnd() - 0.5) * 0.1)), 0.12 + trnd() * 0.08);
+      }
+      if (trnd() < 0.6) addBerries(curve.getPointAt(1));
+    }
   }
   const vine = keep(
     colorize(mergeGeometries(vineParts.map((g) => (g.index ? g.toNonIndexed() : g))), (y) =>
-      a.set('#3a2a18').lerp(b.set('#4f6126'), smoothstep(0.1, 1.0, y)).clone(),
+      // woody brown at the root, green higher up, with the purple-red blush of old bramble cane
+      a.set('#35220f').lerp(b.set('#4e6427'), smoothstep(0.1, 1.1, y)).lerp(b.set('#5e2630'), (0.3 + 0.3 * Math.sin(y * 9)) * smoothstep(0.15, 0.6, y)).clone(),
     ),
   );
   for (const g of vineParts) g.dispose();
   const thorns = keep(mergeGeometries(thornParts.map((g) => (g.index ? g.toNonIndexed() : g))));
   for (const g of thornParts) g.dispose();
+  const leafGeo = new BufferGeometry();
+  leafGeo.setAttribute('position', new Float32BufferAttribute(leafPos, 3));
+  leafGeo.setAttribute('color', new Float32BufferAttribute(leafCol, 3));
+  leafGeo.computeVertexNormals();
+  leafParts.push(leafGeo, ...berryParts);
   const leaves = keep(mergeGeometries(leafParts));
   for (const g of leafParts) g.dispose();
   const vineMat = keepM(new MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 }));
   const thornMat = keepM(new MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0 }));
-  const leafMat = keepM(new MeshLambertMaterial({ color: '#6fa23c', side: DoubleSide }));
+  const leafMat = keepM(new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }));
 
   const holoMat = keepM(
     new MeshBasicMaterial({
@@ -534,6 +810,15 @@ const buildAssets = (): Assets => {
     fireTime,
     logs,
     logMat,
+    coals,
+    coalMat,
+    wallGlow,
+    wallGlowMat,
+    pitLip,
+    pitRubble,
+    pitBlades,
+    soilMat,
+    bladeMat,
     pitWall,
     pitWallMat,
     pitFloor,
@@ -542,8 +827,6 @@ const buildAssets = (): Assets => {
     pitEdgeMat,
     pitMound,
     pitMoundMat,
-    stones,
-    stoneMat,
     cap,
     capMat,
     capMaps,
@@ -576,7 +859,15 @@ const FIRE_K = (CELL - WALL_T) / 1.94;
 type Flame = { mesh: Mesh; base: number; phase: number; speed: number };
 
 /** `fade`: this trap's own copies of its materials, faded out while the camera is inside it (thorns). */
-type Built = { obj: Group; flames: Flame[]; fade: Material[] };
+type Built = {
+  obj: Group;
+  flames: Flame[];
+  fade: Material[];
+  /** Second-rank flame sheets: hidden on the lower quality tiers (overdraw). */
+  extras: Object3D[];
+  /** The blaze itself (scaled for the flare-up when a fire is revealed). */
+  blaze: Group | null;
+};
 
 const FLAME_LAYOUT: readonly (readonly [number, number, number])[] = [
   [0, 0, 1.25],
@@ -595,13 +886,22 @@ const SHEETS: readonly (readonly [number, number, number, number, number])[] = [
   [0.4, 0.3, 1.15, 1.5, 2],
   [0.08, 0.42, 0.95, 1.0, 1],
   [-0.1, -0.44, 1.0, 1.05, 2],
+  // thin tall licks above the heart (dropped first on slow devices)
+  [0.16, -0.06, 0.7, 2.45, 2],
+  [-0.2, 0.1, 0.62, 2.2, 0],
 ];
+const CORE_SHEETS = 5;
+/** Walls on the local +X / -X side of a trap cell (firelight is painted on them). */
+type Walls = readonly [boolean, boolean];
+const NO_WALLS: Walls = [false, false];
 
 /** cut = the floor of this cell has a pit cut (looks === 'hole'). */
-const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: boolean): Built => {
+const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: boolean, walls: Walls = NO_WALLS): Built => {
   const obj = new Group();
   const flames: Flame[] = [];
   const fade: Material[] = [];
+  const extras: Object3D[] = [];
+  let blaze: Group | null = null;
   const rnd = makeRng(seed);
   const add = (geo: BufferGeometry, mat: Material): Mesh => {
     if (holo) {
@@ -620,14 +920,16 @@ const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: 
     sc.position.y = 0.012;
     if (!holo) {
       const glow = new Mesh(A.pit, A.fireGlowMat);
-      glow.scale.setScalar(1.5);
+      glow.scale.set(1.75, 1, 2.3);
       glow.position.y = 0.03;
       glow.renderOrder = 2;
       obj.add(glow);
     }
     if (!holo) {
-      add(A.logs, A.logMat);
-      for (const [x, z, w, h, mi] of SHEETS) {
+      add(A.coals, A.coalMat);
+      add(A.logs, A.logMat).castShadow = true;
+      for (let si = 0; si < SHEETS.length; si++) {
+        const [x, z, w, h, mi] = SHEETS[si] ?? [0, 0, 1, 1, 0];
         const mat = A.flameMats[mi];
         if (!mat) continue;
         const sheet = new Mesh(A.flameSheet, mat);
@@ -636,6 +938,7 @@ const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: 
         sheet.frustumCulled = false;
         sheet.renderOrder = 4;
         obj.add(sheet);
+        if (si >= CORE_SHEETS) extras.push(sheet);
       }
     }
     for (const [x, z, s] of holo ? FLAME_LAYOUT : []) {
@@ -656,20 +959,44 @@ const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: 
     inner.scale.set(FIRE_K, 1.06, FIRE_K);
     for (const c of [...obj.children]) inner.add(c);
     obj.add(inner);
+    blaze = inner;
+    if (!holo) {
+      const wx = (CELL - WALL_T) / 2 - 0.006;
+      for (const sideK of [1, -1]) {
+        if (!walls[sideK > 0 ? 0 : 1]) continue;
+        const g = new Mesh(A.wallGlow, A.wallGlowMat);
+        g.position.set(sideK * wx, 0, 0);
+        g.rotation.y = -sideK * (Math.PI / 2);
+        g.scale.set(4.4, 2.5, 1);
+        g.renderOrder = 2;
+        obj.add(g);
+      }
+    }
   } else if (type === 'hole') {
     if (cut && !holo) {
       add(A.pitWall, A.pitWallMat);
       add(A.pitFloor, A.pitFloorMat);
       const e = add(A.pitEdge, A.pitEdgeMat);
       e.position.y = 0.01;
-      add(A.stones, A.stoneMat);
       add(A.pitMound, A.pitMoundMat).receiveShadow = true;
+      add(A.pitLip, A.soilMat).receiveShadow = true;
+      add(A.pitRubble, A.soilMat).castShadow = true;
+      add(A.pitBlades, A.bladeMat);
+    } else if (!holo) {
+      // a pit revealed where the floor has no cut: dark mouth painted on the turf, same broken lip on top
+      const p = add(A.pit, A.pitMat);
+      p.position.y = 0.012;
+      p.scale.setScalar(PIT_R / (0.74 * PROP_K));
+      const lift = new Group();
+      lift.position.y = 0.03;
+      lift.add(new Mesh(A.pitLip, A.soilMat), new Mesh(A.pitRubble, A.soilMat), new Mesh(A.pitBlades, A.bladeMat));
+      obj.add(lift);
     } else {
       const p = add(A.pit, A.pitMat);
       p.position.y = 0.012;
       const r = add(A.rim, A.rimMat);
       r.position.y = 0.01;
-      if (!holo) add(A.crumbs, A.crumbMat);
+      add(A.crumbs, A.crumbMat);
     }
   } else {
     // own material copies (same shader programs): the bramble arches over the corridor, so the
@@ -692,7 +1019,7 @@ const buildType = (A: Assets, type: TrapType, holo: boolean, seed: number, cut: 
     c.position.y = 0.004;
     obj.add(c);
   }
-  return { obj, flames, fade };
+  return { obj, flames, fade, extras, blaze };
 };
 
 /** Opacity for a trap's fade materials (1 = solid; below 1 they go transparent and stop writing depth). */
@@ -718,7 +1045,9 @@ type TrapEntry = {
   xray: Built | null;
   xrayLabel: CanvasSprite | null;
   emberAcc: number;
+  smokeAcc: number;
   revealIsFire: boolean;
+  walls: Walls;
 };
 
 const LABEL_BG: Record<TrapType, string> = { fire: '#ff9a4d', hole: '#8a7a6a', thorns: '#7cbf4a' };
@@ -748,6 +1077,23 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
   group.add(windowMesh);
   let windowTarget: number | null = null;
   let windowAlpha = 0;
+  // own normal-blended particles (smoke over the fires, debris when a trap is sprung): drawn only while alive
+  const soft = createParticles(56, false);
+  group.add(soft.points);
+  // shock ring that rolls out over the turf when a trap is revealed
+  const ringMat = new MeshBasicMaterial({
+    map: windowTex,
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+    toneMapped: false,
+    opacity: 0,
+  });
+  const ring = new Mesh(A.windowGeo, ringMat);
+  ring.renderOrder = 3;
+  ring.visible = false;
+  group.add(ring);
+  let ringT = -1;
 
   for (const t of traps) {
     const root = new Group();
@@ -755,12 +1101,14 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
     // orient so local X spans across the corridor
     const alongZ = grid.open(t.x, t.y, 0) || grid.open(t.x, t.y, 2);
     root.rotation.y = alongZ ? 0 : Math.PI / 2;
-    const looks = buildType(A, t.looks, false, t.id * 7 + 1, t.looks === 'hole');
+    const walls: Walls = [!grid.open(t.x, t.y, alongZ ? 1 : 0), !grid.open(t.x, t.y, alongZ ? 3 : 2)];
+    const looks = buildType(A, t.looks, false, t.id * 7 + 1, t.looks === 'hole', walls);
     root.add(looks.obj);
     group.add(root);
     entries.set(t.id, {
       trap: t,
       root,
+      walls,
       looks,
       reveal: null,
       revealT: 0,
@@ -768,6 +1116,7 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       xray: null,
       xrayLabel: null,
       emberAcc: 0,
+      smokeAcc: 0,
       revealIsFire: false,
     });
   }
@@ -785,7 +1134,78 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
   const tmp = new Vector3();
   const list = [...entries.values()];
   let emberK = 1;
-  const ember: ParticleSpec = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, size: 0, color: '#ffb347', drag: 0.6 };
+  let lean = false;
+  // one scratch spec for every emission (nothing is allocated per particle)
+  const ember: ParticleSpec = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, size: 0, color: '#ffb347', drag: 0.6, gravity: 0, grow: 1, alpha: 1, shape: SHAPE_SOFT };
+  const EMBER_COLORS = ['#ffb347', '#ff7a2a', '#ffd98a', '#ff5a1c'] as const;
+  const SMOKE_COLORS = ['#7d7873', '#96918b', '#5f5a56'] as const;
+  type Debris = { colors: readonly string[]; shape: ParticleShape; n: number; y: number; speed: number; up: number; life: number; size: number; gravity: number; grow: number; alpha: number };
+  const DEBRIS: Record<TrapType, readonly Debris[]> = {
+    fire: [
+      { colors: SMOKE_COLORS, shape: SHAPE_SMOKE, n: 7, y: 0.9, speed: 0.9, up: 1.5, life: 1.5, size: 0.42, gravity: -0.5, grow: 2.6, alpha: 0.55 },
+    ],
+    hole: [
+      { colors: ['#4a3520', '#6b5238', '#33230f'], shape: SHAPE_CHUNK, n: 14, y: 0.1, speed: 1.7, up: 2.4, life: 0.9, size: 0.1, gravity: 6, grow: 1, alpha: 1 },
+      { colors: ['#9c8463', '#b6a283'], shape: SHAPE_SMOKE, n: 7, y: 0.15, speed: 1.3, up: 0.5, life: 1.1, size: 0.4, gravity: -0.1, grow: 2.4, alpha: 0.4 },
+    ],
+    thorns: [
+      { colors: ['#3c7026', '#55872f', '#2c5a1e', '#7a6a28'], shape: SHAPE_LEAF, n: 14, y: 0.8, speed: 1.6, up: 1.4, life: 1.3, size: 0.1, gravity: 2.2, grow: 1, alpha: 1 },
+      { colors: ['#4a2014', '#6a4526'], shape: SHAPE_CHUNK, n: 6, y: 0.8, speed: 2.0, up: 1.2, life: 0.7, size: 0.05, gravity: 5, grow: 1, alpha: 1 },
+    ],
+  };
+  const RING_TINT: Record<TrapType, string> = { fire: '#ff9a3c', hole: '#e9d6b4', thorns: '#b9d98a' };
+  /** Trap sprung: debris of the real trap thrown out of the cell, sparks for a fire, and the ground ring. */
+  const springFx = (x: number, z: number, type: TrapType): void => {
+    for (const d of DEBRIS[type]) {
+      const n = Math.max(2, Math.round(d.n * emberK));
+      for (let i = 0; i < n; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const sp = d.speed * (0.35 + Math.random() * 0.65);
+        ember.x = x + Math.cos(ang) * 0.35;
+        ember.y = d.y + Math.random() * 0.25;
+        ember.z = z + Math.sin(ang) * 0.35;
+        ember.vx = Math.cos(ang) * sp;
+        ember.vy = d.up * (0.5 + Math.random() * 0.7);
+        ember.vz = Math.sin(ang) * sp;
+        ember.life = d.life * (0.7 + Math.random() * 0.5);
+        ember.size = d.size * (0.7 + Math.random() * 0.6);
+        ember.color = d.colors[Math.floor(Math.random() * d.colors.length)] ?? '#ffffff';
+        ember.shape = d.shape;
+        ember.gravity = d.gravity;
+        ember.drag = 1.3;
+        ember.grow = d.grow;
+        ember.alpha = d.alpha;
+        soft.emit(ember);
+      }
+    }
+    if (type === 'fire') {
+      const n = Math.round(16 * emberK);
+      for (let i = 0; i < n; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const sp = 0.6 + Math.random() * 1.8;
+        ember.x = x + Math.cos(ang) * 0.3;
+        ember.y = 0.4 + Math.random() * 0.6;
+        ember.z = z + Math.sin(ang) * 0.3;
+        ember.vx = Math.cos(ang) * sp;
+        ember.vy = 1.6 + Math.random() * 2.4;
+        ember.vz = Math.sin(ang) * sp;
+        ember.life = 0.6 + Math.random() * 0.7;
+        ember.size = 0.05 + Math.random() * 0.05;
+        ember.color = EMBER_COLORS[i % EMBER_COLORS.length] ?? '#ffb347';
+        ember.shape = i % 4 === 0 ? SHAPE_STAR : SHAPE_SOFT;
+        ember.gravity = 1.5;
+        ember.drag = 0.9;
+        ember.grow = 0.4;
+        ember.alpha = 1;
+        additive.emit(ember);
+      }
+    }
+    // (no ring over a pit: it would read as a lid)
+    if (type === 'hole') return;
+    ring.position.set(x, 0.03, z);
+    ringMat.color.set(RING_TINT[type]);
+    ringT = 0;
+  };
   const fadeBuilt = (e: TrapEntry, b: Built | null, clear: number): void => {
     if (!b || b.fade.length === 0) return;
     setFade(b, clear);
@@ -794,6 +1214,21 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
   const update = (dt: number, time: number, camera: PerspectiveCamera, viewportH: number): void => {
     camera.getWorldPosition(camPos);
     A.fireTime.value = time;
+    // firelight breathes: the ground pool and the wash on the walls flicker together
+    const flick = 0.8 + Math.sin(time * 17.3) * 0.08 + Math.sin(time * 29.1 + 1.3) * 0.06 + Math.sin(time * 7.7) * 0.06;
+    A.fireGlowMat.opacity = flick;
+    A.wallGlowMat.opacity = flick * flick;
+    A.coalMat.color.setScalar(0.85 + (flick - 0.8) * 1.5);
+    if (ringT >= 0) {
+      ringT += dt;
+      const k = ringT / 0.55;
+      ring.visible = k < 1;
+      if (k < 1) {
+        const e = 1 - (1 - k) * (1 - k);
+        ring.scale.setScalar(0.35 + e * 1.25);
+        ringMat.opacity = (1 - k) * 0.9;
+      } else ringT = -1;
+    }
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
       if (!e) continue;
@@ -817,19 +1252,48 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       const looksFire = e.looks.obj.visible && e.trap.looks === 'fire' && e.looks.obj.scale.x > 0.5;
       const fireShown = looksFire || (e.reveal !== null && e.revealIsFire);
       if (fireShown) {
-        e.emberAcc += dt * 7 * emberK;
+        const fx = e.root.position.x;
+        const fz = e.root.position.z;
+        e.emberAcc += dt * 9 * emberK;
         while (e.emberAcc > 1) {
           e.emberAcc -= 1;
-          ember.x = e.root.position.x + (Math.random() - 0.5) * 1.0;
-          ember.y = 0.3 + Math.random() * 0.3;
-          ember.z = e.root.position.z + (Math.random() - 0.5) * 1.0;
-          ember.vx = (Math.random() - 0.5) * 0.3;
-          ember.vy = 0.9 + Math.random() * 0.8;
-          ember.vz = (Math.random() - 0.5) * 0.3;
-          ember.life = 0.7 + Math.random() * 0.6;
-          ember.size = 0.05 + Math.random() * 0.04;
-          ember.color = Math.random() < 0.5 ? '#ffb347' : '#ff7a2a';
+          // sparks torn off the flames: they swirl up past the wall tops, cooling as they go
+          ember.x = fx + (Math.random() - 0.5) * 1.2;
+          ember.y = 0.35 + Math.random() * 0.9;
+          ember.z = fz + (Math.random() - 0.5) * 1.2;
+          ember.vx = (Math.random() - 0.5) * 0.9;
+          ember.vy = 1.1 + Math.random() * 1.6;
+          ember.vz = (Math.random() - 0.5) * 0.9;
+          ember.life = 0.9 + Math.random() * 1.1;
+          ember.size = 0.03 + Math.random() * 0.045;
+          ember.color = EMBER_COLORS[Math.floor(Math.random() * EMBER_COLORS.length)] ?? '#ffb347';
+          ember.shape = SHAPE_SOFT;
+          ember.gravity = -0.5;
+          ember.drag = 0.7;
+          ember.grow = 0.3;
+          ember.alpha = 1;
           additive.emit(ember);
+        }
+        if (!lean) {
+          e.smokeAcc += dt * 2.6;
+          while (e.smokeAcc > 1) {
+            e.smokeAcc -= 1;
+            ember.x = fx + (Math.random() - 0.5) * 0.9;
+            ember.y = 0.95 + Math.random() * 0.5;
+            ember.z = fz + (Math.random() - 0.5) * 0.9;
+            ember.vx = (Math.random() - 0.5) * 0.25;
+            ember.vy = 0.75 + Math.random() * 0.4;
+            ember.vz = (Math.random() - 0.5) * 0.25;
+            ember.life = 1.9 + Math.random() * 0.9;
+            ember.size = 0.4 + Math.random() * 0.25;
+            ember.color = SMOKE_COLORS[Math.floor(Math.random() * SMOKE_COLORS.length)] ?? '#2f2a27';
+            ember.shape = SHAPE_SMOKE;
+            ember.gravity = -0.12;
+            ember.drag = 0.25;
+            ember.grow = 2.8;
+            ember.alpha = 0.34;
+            soft.emit(ember);
+          }
         }
       }
       // reveal morph
@@ -846,6 +1310,9 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
           const pulse = 1 + Math.sin(clamp(e.revealT / 0.4, 0, 1) * Math.PI) * 0.15;
           e.looks.obj.scale.setScalar(pulse);
         }
+        // a sprung fire roars up, then settles
+        const blaze = e.revealIsFire ? e.reveal.blaze : null;
+        if (blaze && e.revealT < 1.4) blaze.scale.y = 1.06 * (1 + 0.55 * Math.exp(-e.revealT * 3.2) * smoothstep(0, 0.12, e.revealT));
         if (e.label) {
           const a = clamp((e.revealT - 0.1) / 0.35, 0, 1);
           const k = easeOutBack(a) * (1 + 0.5 * Math.sin(a * Math.PI)) * (1 + 0.04 * Math.sin(time * 6));
@@ -868,6 +1335,7 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
     }
     windowMesh.visible = windowAlpha > 0.01;
     windowMat.opacity = windowAlpha * (0.75 + Math.sin(time * 8) * 0.25);
+    soft.update(dt);
   };
 
   const removeBuilt = (b: Built | null, parent: Object3D): void => {
@@ -883,13 +1351,15 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
     if (trueType === e.trap.looks) {
       e.reveal = e.looks;
     } else {
-      const r = buildType(A, trueType, false, trapId * 7 + 3, e.trap.looks === 'hole');
+      const r = buildType(A, trueType, false, trapId * 7 + 3, e.trap.looks === 'hole', e.walls);
+      for (const x of r.extras) x.visible = !lean;
       r.obj.scale.setScalar(0.001);
       e.root.add(r.obj);
       e.reveal = r;
     }
     e.revealIsFire = trueType === 'fire';
     e.revealT = 0;
+    springFx(e.root.position.x, e.root.position.z, trueType);
     e.label?.dispose();
     if (e.label) group.remove(e.label.sprite);
     const label = createTrapSticker(trueType, LABEL_BG[trueType], '#fff8e8', 104);
@@ -907,6 +1377,7 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
     e.revealIsFire = false;
     e.looks.obj.visible = true;
     e.looks.obj.scale.setScalar(1);
+    if (e.looks.blaze) e.looks.blaze.scale.y = 1.06;
     if (e.label) {
       group.remove(e.label.sprite);
       e.label.dispose();
@@ -951,10 +1422,19 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
     resetAll: () => {
       for (const e of entries.values()) clearReveal(e);
       windowTarget = null;
+      soft.clear();
+      ringT = -1;
+      ring.visible = false;
     },
     position: (id) => entries.get(id)?.root.position.clone() ?? null,
     setDetail: (k) => {
       emberK = clamp(k, 0.2, 1);
+      // below full detail: no smoke column, no second-rank flame sheets (both are pure overdraw)
+      lean = k < 0.99;
+      for (const e of list) {
+        for (const x of e.looks.extras) x.visible = !lean;
+        if (e.reveal) for (const x of e.reveal.extras) x.visible = !lean;
+      }
     },
     dispose: () => {
       for (const e of entries.values()) {
@@ -969,6 +1449,9 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
         m.dispose();
       }
       windowTex.dispose();
+      ringMat.dispose();
+      A.wallGlowMat.dispose();
+      soft.dispose();
       for (const m of A.capMaps) m.dispose();
       windowMat.dispose();
     },
