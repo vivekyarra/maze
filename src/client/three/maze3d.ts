@@ -5,6 +5,7 @@
 import {
   AdditiveBlending,
   BufferGeometry,
+  type Camera,
   CanvasTexture,
   CircleGeometry,
   Color,
@@ -39,7 +40,9 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Dir, RunnerMaze } from '../../shared/maze/types';
 import type { Grid } from '../engine/grid';
+import { GRASS_BLADES, grassBladesFor } from '../engine/quality';
 import { CELL, PROP_K, WALL_H, WALL_T, dirOf, dirX, dirZ, hashString, makeRng, yawOfDir } from './constants';
+import { visibleCells } from './sight';
 import { createCanvas, floorAoTexture, grassSet, isSharedTexture, ivyTexture, radialTexture, wallSets } from './textures';
 
 export type Maze3D = {
@@ -49,8 +52,11 @@ export type Maze3D = {
    * detail; grass further than `far` (the fog end) is not drawn at all.
    */
   update: (time: number, flare: number, camX: number, camZ: number, far: number) => void;
-  /** Adaptive quality: fraction of grass clumps drawn (0..1) and wall weathering detail (0 | 1). */
-  setDetail: (grass: number, wallDetail: number) => void;
+  /**
+   * Adaptive quality: fraction of grass clumps drawn (0..1), detail (0 | 1: wall weathering noise
+   * taps and canopy mesh density) and blades per clump (default: the tier with this grass fraction).
+   */
+  setDetail: (grass: number, wallDetail: number, grassBlades?: number) => void;
   exitWorld: () => { x: number; z: number };
   /**
    * Dissolve one wall slab (centre x, z; running along X or Z) by k = 0..1, ivy and all: the camera
@@ -166,8 +172,8 @@ const grassClumpGeometry = (blades: number, seed: number): BufferGeometry => {
 };
 
 /** Lumpy foliage blob: displaced icosphere with smooth normals and a dark underside. */
-const canopyGeometry = (): BufferGeometry => {
-  const g = mergeVertices(new IcosahedronGeometry(1.5, 3));
+const canopyGeometry = (detail: number): BufferGeometry => {
+  const g = mergeVertices(new IcosahedronGeometry(1.5, detail));
   const pos = g.getAttribute('position');
   const col: number[] = [];
   const v = new Vector3();
@@ -225,6 +231,36 @@ const addWind = (
 
 /** Length of a wall slab (it runs a little way into the posts at its ends). */
 const SEG_L = CELL - WALL_T + 0.02;
+
+/** RoundedBoxGeometry face order: +x, -x, +y, -y, +z, -z. */
+const FACE_PX = 0;
+const FACE_NX = 1;
+const FACE_NY = 3;
+
+/**
+ * A rounded box (one bevel segment: the flat faces are exactly those of a finer RoundedBoxGeometry,
+ * only the 3-4 cm round-over is a single strip), without the faces nobody can ever see, indexed.
+ * Faces are dropped whole: the box is built non-indexed, face after face, all the same size.
+ */
+const roundedSlab = (w: number, h: number, d: number, radius: number, drop: readonly number[]): BufferGeometry => {
+  const box = new RoundedBoxGeometry(w, h, d, 1, radius);
+  const perFace = box.getAttribute('position').count / 6;
+  const out = new BufferGeometry();
+  for (const name of ['position', 'normal', 'uv'] as const) {
+    const src = box.getAttribute(name);
+    const items: number[] = [];
+    for (let face = 0; face < 6; face++) {
+      if (drop.includes(face)) continue;
+      for (let v = face * perFace; v < (face + 1) * perFace; v++) {
+        for (let c = 0; c < src.itemSize; c++) items.push(src.array[v * src.itemSize + c] ?? 0);
+      }
+    }
+    out.setAttribute(name, new Float32BufferAttribute(items, src.itemSize));
+  }
+  box.dispose();
+  // shared corners: 16 vertices a face instead of 54 (the wall shader is not cheap)
+  return mergeVertices(out);
+};
 
 const NOISE_GLSL = /* glsl */ `
 float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -357,7 +393,10 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
       if (x === 0 || x === n || !grid.open(x, y, 3)) segs.push({ x: (x - 0.5) * CELL, z: y * CELL, yaw: Math.PI / 2 });
     }
   }
-  const wallGeo = keepG(new RoundedBoxGeometry(SEG_L, WALL_H, WALL_T, 2, 0.035));
+  // A slab's ends are buried in the posts and its foot in the turf: only its two faces and its
+  // crown are ever seen. (The sun pass draws back faces: the far face still casts the shadow, the
+  // posts cover the ends.)
+  const wallGeo = keepG(roundedSlab(SEG_L, WALL_H, WALL_T, 0.035, [FACE_PX, FACE_NX, FACE_NY]));
   wallGeo.translate(0, WALL_H / 2, 0);
   const slabSets = wallSets();
   // the slab the camera looks through (x, z, along X ? 1 : 0, how far gone); the posts never go
@@ -414,7 +453,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
       posts.push({ x: (i - 0.5) * CELL, z: (j - 0.5) * CELL, s: big ? 1.25 : 1 });
     }
   }
-  const postGeo = keepG(new RoundedBoxGeometry(WALL_T + 0.04, WALL_H + 0.03, WALL_T + 0.04, 2, 0.04));
+  const postGeo = keepG(roundedSlab(WALL_T + 0.04, WALL_H + 0.03, WALL_T + 0.04, 0.04, [FACE_NY]));
   postGeo.translate(0, (WALL_H + 0.03) / 2, 0);
   const postSet = slabSets[1] ?? slabSets[0];
   if (postSet) {
@@ -461,6 +500,11 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
     }),
   );
   const floor = new Mesh(floorGeo, floorMat);
+  // the view camera, for its height (update() is only handed x and z): grass occlusion needs it
+  let viewCam: Camera | null = null;
+  floor.onBeforeRender = (_r, _s, camera) => {
+    viewCam = camera;
+  };
   floor.receiveShadow = true;
   group.add(floor);
   // surrounding meadow, with the maze footprint cut out so pits stay open below the turf
@@ -489,7 +533,8 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   // ---------- dense grass blades: one instanced mesh per block of cells (frustum culling + LOD) ----------
   // Instances are shuffled inside a block, so drawing only the first k of them thins the grass
   // evenly: far blocks and slow devices draw fewer clumps (the turf texture carries the rest).
-  const clumpGeo = keepG(grassClumpGeometry(16, 31));
+  // (blades are scattered at random inside a clump: drawing only the first k of them thins it evenly)
+  const clumpGeo = keepG(grassClumpGeometry(GRASS_BLADES, 31));
   const grassMat = keepM(new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }));
   addWind(grassMat, wind, 0.5, 'grass-wind', 1);
   const half = CELL / 2 - WALL_T / 2;
@@ -497,7 +542,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   const PER_CELL = 62;
   const BLOCK = 3;
   type Spot = { x: number; z: number; s: number; yaw: number; c: number };
-  type GrassChunk = { mesh: InstancedMesh; total: number; cx: number; cz: number; r: number };
+  type GrassChunk = { mesh: InstancedMesh; total: number; cx: number; cz: number; r: number; cells: number[] };
   const grassChunks: GrassChunk[] = [];
   for (let by = 0; by < n; by += BLOCK) {
     for (let bx = 0; bx < n; bx += BLOCK) {
@@ -552,16 +597,34 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
       group.add(mesh);
       const w = (x1 - bx) * CELL;
       const d = (y1 - by) * CELL;
+      const cells: number[] = [];
+      for (let y = by; y < y1; y++) for (let x = bx; x < x1; x++) cells.push(y * n + x);
       grassChunks.push({
         mesh,
         total: spots.length,
         cx: (bx - 0.5) * CELL + w / 2,
         cz: (by - 0.5) * CELL + d / 2,
         r: Math.hypot(w, d) / 2,
+        cells,
       });
     }
   }
   let grassDensity = 1;
+  // Grass blocks hidden behind walls are not drawn at all (a corridor sees a few cells; the walls
+  // are taller than the camera). Sight passes open doorways and the slab being dissolved.
+  const seen = new Uint8Array(n * n);
+  const sightGrid = { size: n, inside: grid.inside };
+  const seeThrough = (x: number, y: number, d: Dir): boolean => {
+    if (grid.open(x, y, d)) return true;
+    const g = ghost.value;
+    if (g.w <= 0) return false;
+    const alongX = d === 0 || d === 2;
+    return (
+      (g.z > 0.5) === alongX &&
+      Math.abs(g.x - (x * CELL + dirX(d) * (CELL / 2))) < 0.05 &&
+      Math.abs(g.y - (y * CELL + dirZ(d) * (CELL / 2))) < 0.05
+    );
+  };
 
   // wildflowers & weeds at wall bases
   const flowers: { x: number; z: number; s: number }[] = [];
@@ -584,7 +647,8 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
       }
     }
   }
-  const stemGeo = keepG(new CylinderGeometry(0.007, 0.009, 0.3, 4));
+  // open-ended: the top cap is inside the flower head, the bottom one under the turf
+  const stemGeo = keepG(new CylinderGeometry(0.007, 0.009, 0.3, 4, 1, true));
   stemGeo.translate(0, 0.15, 0);
   const headGeo = keepG(new SphereGeometry(0.035, 8, 6));
   headGeo.scale(1, 0.6, 1);
@@ -655,9 +719,11 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   }
 
   // ---------- tree canopies peeking over the outer walls ----------
-  const canopyGeo = keepG(canopyGeometry());
+  // detail 3 at full quality; the slow tiers get detail 2 (lumps a little more angular, 180 tris not 320)
+  const canopyGeo = keepG(canopyGeometry(3));
+  const canopyGeoLite = keepG(canopyGeometry(2));
   const canopyMat = keepM(new MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.95, metalness: 0 }));
-  const canopies: { x: number; y: number; z: number; s: number }[] = [];
+  const canopies: { x: number; y: number; z: number; s: number; side: number }[] = [];
   const span = n * CELL;
   const c0 = -CELL / 2;
   for (let i = 0; i < 34; i++) {
@@ -673,6 +739,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
         y: WALL_H + 0.8 + rnd() * 2.2 + k * 0.6,
         z: z + (rnd() - 0.5) * 2,
         s: s * (0.7 + rnd() * 0.5),
+        side: sideK,
       };
       // no foliage hangs lower than the wall tops, give or take: the camera can back off through
       // an outer wall (Pebble with his back to it) without ending up inside a tree
@@ -680,16 +747,30 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
       canopies.push(c);
     }
   }
-  const canopyMesh = new InstancedMesh(canopyGeo, canopyMat, canopies.length);
-  canopies.forEach((c, i) => {
-    setInstance(canopyMesh, i, c.x, c.y, c.z, rnd() * 6, c.s, c.s * 0.85, c.s);
-    tint.setHSL(0.25 + rnd() * 0.07, 0.42, 0.2 + rnd() * 0.08);
-    canopyMesh.setColorAt(i, tint);
+  // One instanced mesh per side of the maze: frustum culling then skips the trees behind the camera
+  // (one mesh for all of them always drew every tree). Same random draws in the same order as before.
+  const canopySides = [0, 1, 2, 3].map((side) => {
+    const count = canopies.filter((c) => c.side === side).length;
+    return count > 0 ? new InstancedMesh(canopyGeo, canopyMat, count) : null;
   });
-  canopyMesh.instanceMatrix.needsUpdate = true;
-  if (canopyMesh.instanceColor) canopyMesh.instanceColor.needsUpdate = true;
-  canopyMesh.computeBoundingSphere();
-  group.add(canopyMesh);
+  const canopyFill = [0, 0, 0, 0];
+  for (const c of canopies) {
+    const mesh = canopySides[c.side];
+    const i = canopyFill[c.side] ?? 0;
+    canopyFill[c.side] = i + 1;
+    const yaw = rnd() * 6;
+    tint.setHSL(0.25 + rnd() * 0.07, 0.42, 0.2 + rnd() * 0.08);
+    if (!mesh) continue;
+    setInstance(mesh, i, c.x, c.y, c.z, yaw, c.s, c.s * 0.85, c.s);
+    mesh.setColorAt(i, tint);
+  }
+  for (const mesh of canopySides) {
+    if (!mesh) continue;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    group.add(mesh);
+  }
 
   // ---------- arches ----------
   const HW = 0.56 * PROP_K;
@@ -817,12 +898,15 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
 
   const update = (time: number, flare: number, camX: number, camZ: number, far: number): void => {
     wind.value = time;
+    // a camera above the wall tops (the ghost overview) sees over everything
+    const cam = viewCam as Camera | null;
+    const occlude = cam !== null && cam.position.y < WALL_H - 0.05 && visibleCells(sightGrid, camX, camZ, seeThrough, seen);
     for (let i = 0; i < grassChunks.length; i++) {
       const c = grassChunks[i];
       if (!c) continue;
       // distance from the camera to the nearest edge of the block
       const d = Math.max(0, Math.hypot(c.cx - camX, c.cz - camZ) - c.r);
-      const show = d < far;
+      const show = d < far && (!occlude || c.cells.some((k) => seen[k] === 1));
       c.mesh.visible = show;
       if (!show) continue;
       const t = Math.min(1, Math.max(0, (d - 8) / 20));
@@ -861,9 +945,12 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
     });
   };
 
-  const setDetail = (grass: number, detail: number): void => {
+  /** `blades` per clump defaults to the tier that has this grass fraction (callers passing two arguments). */
+  const setDetail = (grass: number, detail: number, blades = grassBladesFor(grass)): void => {
     grassDensity = Math.min(1, Math.max(0.1, grass));
+    clumpGeo.setDrawRange(0, Math.max(1, Math.min(GRASS_BLADES, Math.round(blades))) * 9);
     wallDetail.value = detail > 0.5 ? 1 : 0;
+    for (const m of canopySides) if (m) m.geometry = detail > 0.5 ? canopyGeo : canopyGeoLite;
   };
 
   const ghostWall = (x: number, z: number, alongX: boolean, k: number): void => {
