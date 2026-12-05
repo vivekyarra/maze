@@ -30,6 +30,8 @@ type Track = {
   x: number;
   y: number;
   state: 'pending' | 'hold' | 'swiped';
+  /** This track is one of the `holdCount` holds (a hold that began while input was off is not). */
+  counted: boolean;
   timer: number;
 };
 
@@ -48,10 +50,20 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
   const becomeHold = (t: Track): void => {
     if (t.state !== 'pending') return;
     t.state = 'hold';
+    t.counted = true;
     setHoldCount(holdCount + 1);
   };
 
   const checkSwipe = (t: Track, now: number): boolean => {
+    // A janky frame can hand us a flick's moves only after the hold timer already fired on stale
+    // coordinates: a "hold" that still travelled a swipe's distance within the swipe time IS a swipe.
+    if (t.state === 'hold' && now - t.t0 <= SWIPE_MAX_MS && Math.hypot(t.x - t.x0, t.y - t.y0) >= SWIPE_MIN_PX) {
+      t.state = 'pending';
+      if (t.counted) {
+        t.counted = false;
+        setHoldCount(Math.max(0, holdCount - 1));
+      }
+    }
     if (t.state !== 'pending') return false;
     const dx = t.x - t.x0;
     const dy = t.y - t.y0;
@@ -85,6 +97,7 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
       x: e.clientX,
       y: e.clientY,
       state: 'pending',
+      counted: false,
       timer: 0,
     };
     const tick = (): void => {
@@ -119,7 +132,7 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
     if (e.type === 'pointerup') checkSwipe(t, e.timeStamp);
     window.clearTimeout(t.timer);
     tracks.delete(e.pointerId);
-    if (t.state === 'hold') setHoldCount(Math.max(0, holdCount - 1));
+    if (t.state === 'hold' && t.counted) setHoldCount(Math.max(0, holdCount - 1));
   };
 
   const prevent = (e: Event): void => e.preventDefault();
@@ -133,7 +146,10 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
   el.addEventListener('touchstart', prevent, { passive: false });
 
   const releaseAll = (): void => {
-    for (const t of tracks.values()) window.clearTimeout(t.timer);
+    for (const t of tracks.values()) {
+      window.clearTimeout(t.timer);
+      t.counted = false;
+    }
     tracks.clear();
     setHoldCount(0);
   };

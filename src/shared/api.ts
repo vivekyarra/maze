@@ -35,6 +35,18 @@ export type InitResponse = {
   canGhost: boolean;
   /** trap ids this user already whispered on */
   ghostDone: number[];
+  /**
+   * The player's run that is still open on the server (the page was reloaded or closed mid-run). The
+   * client resumes it from the entrance; the server clock never stopped. Absent when there is none.
+   */
+  active?: ActiveRun;
+};
+
+export type ActiveRun = {
+  attemptId: string;
+  bubbles: Bubble[];
+  /** Server-measured ms since the attempt started. */
+  elapsedMs: number;
 };
 
 /** A bubble shown over a trap during an attempt. */

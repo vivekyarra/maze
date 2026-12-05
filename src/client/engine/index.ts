@@ -948,8 +948,9 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const gap = last ? (now - last) / 1000 : 1 / 60;
     last = now;
     // the governor sees the true frame time; the simulation never steps more than 50 ms
-    if (gap > 0.25) governor.hiccup();
-    else if (governor.frame(gap)) applyQuality();
+    // long frames go to the governor too: it ignores lone stalls but steps down on a run of them,
+    // so a phone under 4 fps is still governed (tab switches reset it via visibilitychange)
+    if (governor.frame(gap)) applyQuality();
     tick(Math.min(0.05, gap));
   };
 

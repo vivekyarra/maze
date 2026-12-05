@@ -17,6 +17,10 @@ export const K = {
   attemptLock: (attemptId: string) => `attempt:lock:${attemptId}`,
   attemptRefund: (attemptId: string) => `attempt:refund:${attemptId}`,
   active: (mazeId: string, uid: string) => `active:${mazeId}:${uid}`,
+  /** Refunded lives on a maze (capped: start + abort must not become a free bubble shuffle). */
+  refunds: (mazeId: string, uid: string) => `refunds:${mazeId}:${uid}`,
+  /** Bubbles of the last refunded attempt: the next start serves exactly these again. */
+  reserve: (mazeId: string, uid: string) => `reserve:${mazeId}:${uid}`,
 
   commentSeq: (mazeId: string) => `seq:comment:${mazeId}`,
   comment: (mazeId: string, commentId: string) =>

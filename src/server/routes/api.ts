@@ -116,6 +116,8 @@ export const createApiRouter = (deps: ApiDeps): Hono => {
     route(async (c): Promise<SimpleOk> => {
       const player =
         playerOf(request(c)) ?? fail(401, 'Log in to Reddit to join');
+      // Repeated taps / scripted calls must not hammer the Reddit API: once is enough.
+      if (await game.isSubscribed(player.uid)) return { status: 'ok' };
       await reddit.subscribe();
       await game.markSubscribed(player.uid);
       return { status: 'ok' };
