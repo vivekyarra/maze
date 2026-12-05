@@ -169,7 +169,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   const TRAIL_BACK = 3.5;
   const NO_YAW = Number.NaN;
   /** True when the camera could sit anywhere on the straight line from Pebble to (bx, bz). */
-  const rayFree = (bx: number, bz: number): boolean => {
+  const rayFree = (bx: number, bz: number, margin: number): boolean => {
     if (!grid) return true;
     const dx = bx - mpos.x;
     const dz = bz - mpos.z;
@@ -177,7 +177,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const steps = Math.max(1, Math.ceil(len / 0.14));
     for (let i = 2; i <= steps; i++) {
       const f = i / steps;
-      if (!grid.pointFree(mpos.x + dx * f, mpos.z + dz * f, 0.21)) return false;
+      if (!grid.pointFree(mpos.x + dx * f, mpos.z + dz * f, margin)) return false;
     }
     return true;
   };
@@ -187,12 +187,25 @@ export const createEngine: CreateEngine = (container, callbacks) => {
    * while the inner corner post is not in the way, then swings in behind him. NaN = no usable trail.
    */
   const trailYaw = (): number => {
+    const fat = trailReach(0.4);
+    if (!Number.isNaN(fat)) return fat;
+    // between two turns in a row: a tighter line past the corner post (one that still shows his arms)...
+    const slim = trailReach(0.32);
+    if (!Number.isNaN(slim)) return slim;
+    // ...or, failing that, one that only just clears the post
+    return trailReach(0.24);
+  };
+  const trailReach = (margin: number): number => {
     let px = mpos.x;
     let pz = mpos.z;
     let acc = 0;
     let bestX = 0;
     let bestZ = 0;
     let bestAcc = 0;
+    // the first hidden point after the best one: the edge of what the camera can reach lies between them
+    let edgeX = 0;
+    let edgeZ = 0;
+    let edge = false;
     for (let k = 1; k <= trailLen; k++) {
       const i = (trailHead - k + TRAIL_N * 2) % TRAIL_N;
       let qx = trailX[i] ?? 0;
@@ -205,18 +218,39 @@ export const createEngine: CreateEngine = (container, callbacks) => {
         qz = pz + (qz - pz) * f;
       }
       acc = last ? TRAIL_BACK : acc + seg;
-      // every third crumb is enough (they are 0.18 apart); always test the last one
-      if ((last || k % 3 === 0) && acc > 0.5 && rayFree(qx, qz)) {
-        bestX = qx;
-        bestZ = qz;
-        bestAcc = acc;
+      if (acc > 0.5) {
+        if (rayFree(qx, qz, margin)) {
+          bestX = qx;
+          bestZ = qz;
+          bestAcc = acc;
+          edge = false;
+        } else if (bestAcc > 0 && !edge) {
+          edgeX = qx;
+          edgeZ = qz;
+          edge = true;
+        }
       }
       if (last) break;
       px = qx;
       pz = qz;
     }
     // short trail (start of a run, just turned on the spot): only trust it once it has some length
-    return bestAcc > 1.2 ? Math.atan2(bestX - mpos.x, bestZ - mpos.z) : NO_YAW;
+    if (bestAcc <= 1.2) return NO_YAW;
+    if (edge) {
+      // crumbs are 0.18 apart: home in on the edge, so the yaw glides instead of stepping crumb by crumb
+      for (let n = 0; n < 4; n++) {
+        const mx = (bestX + edgeX) / 2;
+        const mz = (bestZ + edgeZ) / 2;
+        if (rayFree(mx, mz, margin)) {
+          bestX = mx;
+          bestZ = mz;
+        } else {
+          edgeX = mx;
+          edgeZ = mz;
+        }
+      }
+    }
+    return Math.atan2(bestX - mpos.x, bestZ - mpos.z);
   };
   const dropTrail = (): void => {
     trailLen = 0;
@@ -469,6 +503,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       maze3d.dispose();
       maze3d = null;
     }
+    rig.setPassable(null);
     if (traps) {
       scene.remove(traps.group);
       traps.dispose();
@@ -489,6 +524,18 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     runner = makeRunner(m, grid);
     runner.reset(m.start, m.startDir);
     minimap.setMaze(m, grid);
+    // Walls the camera may look through when Pebble has his back to them (an outer wall too: there
+    // is only meadow behind it): never by the arches, never into (or out of) a trap cell.
+    const g = grid;
+    const keep = new Set(m.traps.map((t) => t.y * m.size + t.x));
+    keep.add(m.start.y * m.size + m.start.x);
+    keep.add(m.exit.y * m.size + m.exit.x);
+    rig.setPassable((cx, cy, d) => {
+      const nx = cx + dirX(d);
+      const ny = cy + dirZ(d);
+      if (!g.inside(cx, cy) || keep.has(cy * m.size + cx)) return false;
+      return !g.inside(nx, ny) || !keep.has(ny * m.size + nx);
+    });
     placeMascotAtRunner(true);
     // Compile every shader without freezing the page (KHR_parallel_shader_compile where available),
     // then draw the first frame. The frame loop idles until then.
@@ -529,6 +576,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     trailYaw: undefined,
     cine: false,
     peek: 0,
+    moving: false,
+    heading: 0,
   };
   /** Fills the shared follow-camera input for this frame (one object, reused). */
   const followInput = (): FollowInput => {
@@ -540,6 +589,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     fi.peek = peek;
     const ty = runner && running && !ghost && runner.speed() > 0.3 ? trailYaw() : NO_YAW;
     fi.trailYaw = Number.isNaN(ty) ? undefined : ty;
+    fi.moving = !!runner && running && !ghost && runner.speed() > 0.3;
+    fi.heading = runner ? yawOfDir(runner.dir()) : yawS;
     fi.side = 0;
     fi.noClip = false;
     fi.lift = 0;
@@ -783,7 +834,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     let look = -1;
     stepTint(dtReal);
     const heroTarget = !running && !ghost && !glide && !death && !escape ? 1 : 0;
-    hero = heroTarget > hero ? Math.min(1, hero + dtReal / 0.9) : Math.max(0, hero - dtReal / 0.8);
+    // reduced motion: no half-circle orbit round Pebble, the view cuts between the two shots
+    const heroCut = reduced && hero !== heroTarget;
+    if (heroCut) hero = heroTarget;
+    else hero = heroTarget > hero ? Math.min(1, hero + dtReal / 0.9) : Math.max(0, hero - dtReal / 0.8);
     pose.greet = heroTarget === 1;
     if (ghost || glide) {
       stepGhost(dtReal);
@@ -816,7 +870,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     f.side = side * (1 - hero);
     f.noClip = noClip;
     f.lift = lift;
-    if (camYaw !== null) f.yaw = camYaw;
+    if (camYaw !== null) {
+      f.yaw = camYaw;
+      f.heading = camYaw;
+    }
     if (back >= 0) f.back = back;
     if (look >= 0) f.lookAhead = look;
     if (escape?.arrived && maze) {
@@ -826,7 +883,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       f.x = maze.exit.x * CELL;
       f.z = maze.exit.y * CELL;
     }
-    rig.update(dtReal, f, grid, reduced);
+    if (heroCut) rig.snap(f, grid);
+    else rig.update(dtReal, f, grid, reduced);
+    const gw = rig.ghost();
+    maze3d?.ghostWall(gw.x, gw.z, gw.alongX, gw.k);
     if (debugPose) {
       camera.position.set(debugPose[0] ?? 0, debugPose[1] ?? 0, debugPose[2] ?? 0);
       camera.lookAt(debugPose[3] ?? 0, debugPose[4] ?? 0, debugPose[5] ?? 0);
