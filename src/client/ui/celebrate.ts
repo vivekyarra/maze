@@ -1,4 +1,4 @@
-// The escape pay-off drawn over the result layer: a flash of light, two confetti cannons firing in
+// The escape pay-off drawn behind the result card's content: a flash of light, two confetti cannons firing in
 // from the lower corners, paper streamers, a second shower from above and glints around the emblem.
 // One 2D canvas, typed arrays, no allocation per frame; it removes itself when the last piece lands.
 // Pictures only: no text is ever drawn here.
@@ -48,8 +48,11 @@ export const celebrate = (host: HTMLElement): void => {
   if (!ctx) return;
   canvas.setAttribute('aria-hidden', 'true');
   canvas.className = 'celebrate';
-  canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4';
-  host.append(canvas);
+  // behind the card's content (Pebble, the time, hearts, the tray) and above the layer's own backdrop:
+  // the paper falls around the numbers, never across them
+  host.style.isolation = 'isolate';
+  canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1';
+  host.prepend(canvas);
 
   const N = budget();
   const GLINTS = 14;
