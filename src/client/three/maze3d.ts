@@ -32,6 +32,7 @@ import {
   Texture,
   Vector2,
   Vector3,
+  Vector4,
   type WebGLProgramParametersWithUniforms,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
@@ -51,8 +52,25 @@ export type Maze3D = {
   /** Adaptive quality: fraction of grass clumps drawn (0..1) and wall weathering detail (0 | 1). */
   setDetail: (grass: number, wallDetail: number) => void;
   exitWorld: () => { x: number; z: number };
+  /**
+   * Dissolve one wall slab (centre x, z; running along X or Z) by k = 0..1, ivy and all: the camera
+   * is looking through it. k = 0 puts every wall back.
+   */
+  ghostWall: (x: number, z: number, alongX: boolean, k: number) => void;
   dispose: () => void;
 };
+
+type GhostUniform = { value: Vector4 };
+/**
+ * Fragment test for the dissolving slab: inside its box (half length `a`, half thickness `p`) a
+ * screen-door pattern drops more and more pixels as uGhost.w goes to 1 (no blending, no sorting).
+ */
+const ghostGlsl = (pos: string, a: number, p: number): string => `
+  if (uGhost.w > 0.0) {
+    vec2 gq = abs(${pos} - uGhost.xy);
+    if (uGhost.z < 0.5) gq = gq.yx;
+    if (gq.x < ${a.toFixed(3)} && gq.y < ${p.toFixed(3)} && uGhost.w > fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
+  }`;
 
 /** World-based floor UVs: (0,0)-(1,1) spans the whole maze (map repeat = size, aoMap repeat = 1). */
 export const setFloorUv = (g: BufferGeometry, n: number): void => {
@@ -175,9 +193,21 @@ const addWind = (
   amount: number,
   key: string,
   heightScale = 1,
+  ghost?: GhostUniform,
 ): void => {
   m.onBeforeCompile = (p: WebGLProgramParametersWithUniforms) => {
     p.uniforms['uWind'] = wind;
+    if (ghost) {
+      // (ivy hangs on the slabs: it goes with the one the camera looks through)
+      p.uniforms['uGhost'] = ghost;
+      p.vertexShader = p.vertexShader
+        .replace('void main() {', 'varying vec2 vGPos;\nvoid main() {')
+        .replace('#include <project_vertex>', '#include <project_vertex>\nvGPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xz;');
+      p.fragmentShader = p.fragmentShader.replace(
+        'void main() {',
+        `varying vec2 vGPos;\nuniform vec4 uGhost;\nvoid main() {${ghostGlsl('vGPos', CELL / 2, WALL_T / 2 + 0.04)}`,
+      );
+    }
     p.vertexShader = p.vertexShader
       .replace('void main() {', 'uniform float uWind;\nvoid main() {')
       .replace(
@@ -193,6 +223,9 @@ const addWind = (
   m.customProgramCacheKey = () => key;
 };
 
+/** Length of a wall slab (it runs a little way into the posts at its ends). */
+const SEG_L = CELL - WALL_T + 0.02;
+
 const NOISE_GLSL = /* glsl */ `
 float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float wNoise(vec2 p) {
@@ -207,9 +240,10 @@ float wNoise(vec2 p) {
  * stained concrete): big blotchy tone shifts, dark rain streaks bleeding down from the crown,
  * a damp dark band at the foot and moss creeping up from the grass and out of the joints.
  */
-const addWeathering = (m: MeshStandardMaterial, detail: { value: number }): void => {
+const addWeathering = (m: MeshStandardMaterial, detail: { value: number }, ghost: GhostUniform): void => {
   m.onBeforeCompile = (p: WebGLProgramParametersWithUniforms) => {
     p.uniforms['uWallDetail'] = detail;
+    p.uniforms['uGhost'] = ghost;
     p.vertexShader = p.vertexShader
       .replace('void main() {', 'varying vec3 vWPos;\nvoid main() {')
       .replace(
@@ -219,7 +253,10 @@ const addWeathering = (m: MeshStandardMaterial, detail: { value: number }): void
           '#else\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#endif',
       );
     p.fragmentShader = p.fragmentShader
-      .replace('void main() {', `varying vec3 vWPos;\nuniform float uWallDetail;\n${NOISE_GLSL}\nvoid main() {`)
+      .replace(
+        'void main() {',
+        `varying vec3 vWPos;\nuniform float uWallDetail;\nuniform vec4 uGhost;\n${NOISE_GLSL}\nvoid main() {${ghostGlsl('vWPos.xz', SEG_L / 2 + 0.01, WALL_T / 2 + 0.01)}`,
+      )
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
@@ -320,12 +357,13 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
       if (x === 0 || x === n || !grid.open(x, y, 3)) segs.push({ x: (x - 0.5) * CELL, z: y * CELL, yaw: Math.PI / 2 });
     }
   }
-  const SEG_L = CELL - WALL_T + 0.02;
   const wallGeo = keepG(new RoundedBoxGeometry(SEG_L, WALL_H, WALL_T, 2, 0.035));
   wallGeo.translate(0, WALL_H / 2, 0);
   const slabSets = wallSets();
-  const wallMats = slabSets.map((set) => {
-    texs.push(set.map, set.normalMap, set.roughnessMap);
+  // the slab the camera looks through (x, z, along X ? 1 : 0, how far gone); the posts never go
+  const ghost: GhostUniform = { value: new Vector4(0, 0, 1, 0) };
+  const noGhost: GhostUniform = { value: new Vector4(0, 0, 1, 0) };
+  const wallMat = (set: (typeof slabSets)[number], gu: GhostUniform): MeshStandardMaterial => {
     const wm = keepM(
       new MeshStandardMaterial({
         map: set.map,
@@ -336,8 +374,12 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
         metalness: 0,
       }),
     );
-    addWeathering(wm, wallDetail);
+    addWeathering(wm, wallDetail, gu);
     return wm;
+  };
+  const wallMats = slabSets.map((set) => {
+    texs.push(set.map, set.normalMap, set.roughnessMap);
+    return wallMat(set, ghost);
   });
   const buckets: Seg[][] = [[], []];
   for (const sg of segs) buckets[Math.floor(rnd() * slabSets.length)]?.push(sg);
@@ -359,16 +401,24 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   const posts: { x: number; z: number; s: number }[] = [];
   for (let j = 0; j <= n; j++) {
     for (let i = 0; i <= n; i++) {
-      const touching = [hClosed(i - 1, j), hClosed(i, j), vClosed(i, j - 1), vClosed(i, j)].filter(Boolean).length;
+      const h0 = hClosed(i - 1, j);
+      const h1 = hClosed(i, j);
+      const v0 = vClosed(i, j - 1);
+      const v1 = vClosed(i, j);
+      const touching = [h0, h1, v0, v1].filter(Boolean).length;
       if (touching === 0) continue;
-      const big = touching <= 2 && rnd() < 0.24;
+      // Buttresses only stand along straight runs of wall. At a wall end or a corner (the posts
+      // Pebble turns round) the extra width would cut across his side as the camera swings past.
+      const straight = touching === 2 && (h0 === h1 || v0 === v1);
+      const big = touching <= 2 && rnd() < 0.24 && straight;
       posts.push({ x: (i - 0.5) * CELL, z: (j - 0.5) * CELL, s: big ? 1.25 : 1 });
     }
   }
   const postGeo = keepG(new RoundedBoxGeometry(WALL_T + 0.04, WALL_H + 0.03, WALL_T + 0.04, 2, 0.04));
   postGeo.translate(0, (WALL_H + 0.03) / 2, 0);
-  const postMat = wallMats[1] ?? wallMats[0];
-  if (postMat) {
+  const postSet = slabSets[1] ?? slabSets[0];
+  if (postSet) {
+    const postMat = wallMat(postSet, noGhost);
     const postMesh = new InstancedMesh(postGeo, postMat, posts.length);
     postMesh.castShadow = true;
     postMesh.receiveShadow = true;
@@ -567,7 +617,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   const ivyMat = keepM(
     new MeshStandardMaterial({ map: ivyTex, alphaTest: 0.45, side: DoubleSide, roughness: 0.8, metalness: 0 }),
   );
-  addWind(ivyMat, wind, 0.06, 'ivy-wind', -0.4);
+  addWind(ivyMat, wind, 0.06, 'ivy-wind', -0.4, ghost);
   const ivyGeo = keepG(new PlaneGeometry(1, 1));
   ivyGeo.translate(0, -0.5, 0); // hang from the top edge
   type Ivy = { x: number; y: number; z: number; yaw: number; w: number; h: number; flip: boolean };
@@ -618,12 +668,16 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
     const z = sideK === 0 ? c0 - out : sideK === 1 ? c0 + t : sideK === 2 ? c0 + span + out : c0 + t;
     const s = 1 + rnd() * 0.9;
     for (let k = 0; k < 3; k++) {
-      canopies.push({
+      const c = {
         x: x + (rnd() - 0.5) * 2,
         y: WALL_H + 0.8 + rnd() * 2.2 + k * 0.6,
         z: z + (rnd() - 0.5) * 2,
         s: s * (0.7 + rnd() * 0.5),
-      });
+      };
+      // no foliage hangs lower than the wall tops, give or take: the camera can back off through
+      // an outer wall (Pebble with his back to it) without ending up inside a tree
+      c.y = Math.max(c.y, WALL_H - 0.4 + 1.3 * c.s);
+      canopies.push(c);
     }
   }
   const canopyMesh = new InstancedMesh(canopyGeo, canopyMat, canopies.length);
@@ -812,5 +866,9 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
     wallDetail.value = detail > 0.5 ? 1 : 0;
   };
 
-  return { group, update, setDetail, exitWorld, dispose };
+  const ghostWall = (x: number, z: number, alongX: boolean, k: number): void => {
+    ghost.value.set(x, z, alongX ? 1 : 0, k);
+  };
+
+  return { group, update, setDetail, exitWorld, ghostWall, dispose };
 };
