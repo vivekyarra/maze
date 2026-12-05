@@ -599,6 +599,16 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
       const d = (y1 - by) * CELL;
       const cells: number[] = [];
       for (let y = by; y < y1; y++) for (let x = bx; x < x1; x++) cells.push(y * n + x);
+      // blades rooted at a doorway on the block's edge lean into the cell across it: draw the block
+      // whenever that neighbour is seen too, so no tip pops in beside a post
+      for (let y = by; y < y1; y++) {
+        for (let x = bx; x < x1; x++) {
+          if (y === by && y > 0 && grid.open(x, y, 0)) cells.push((y - 1) * n + x);
+          if (y === y1 - 1 && y1 < n && grid.open(x, y, 2)) cells.push((y + 1) * n + x);
+          if (x === bx && x > 0 && grid.open(x, y, 3)) cells.push(y * n + x - 1);
+          if (x === x1 - 1 && x1 < n && grid.open(x, y, 1)) cells.push(y * n + x + 1);
+        }
+      }
       grassChunks.push({
         mesh,
         total: spots.length,
