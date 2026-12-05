@@ -28,7 +28,7 @@ export type ParticleSpec = {
   /** Size multiplier reached at end of life. */
   grow?: number;
   alpha?: number;
-  /** How the sprite is drawn. Default: the look registered for the colour (see PALETTE_LOOK), else a soft dot. */
+  /** How the sprite is drawn (default: a soft dot). */
   shape?: ParticleShape;
   /** Rotation speed in rad/s (default: random for the tumbling shapes). */
   spin?: number;
@@ -42,21 +42,6 @@ export const SHAPE_CHUNK = 4;
 export const SHAPE_LEAF = 5;
 export type ParticleShape = 0 | 1 | 2 | 3 | 4 | 5;
 
-/**
- * Looks by palette: callers that only pass a colour (the engine's bursts) still get the right sprite.
- * Keys are lower-case CSS colours; sparkle whites only become stars in the additive system.
- */
-const PALETTE_LOOK: Record<string, ParticleShape> = {
-  // celebration paper
-  '#ff6b6b': 1, '#ffd93d': 1, '#6bcb77': 1, '#4d96ff': 1, '#c77dff': 1, '#ff9f43': 1,
-  // smoke
-  '#4a4440': 3, '#6b6560': 3, '#2f2a27': 3,
-  // soil
-  '#6b5238': 4, '#8a6c48': 4, '#5d8a34': 4,
-  // leaves
-  '#7fae45': 5, '#5c8f2e': 5, '#a8d066': 5,
-};
-const GLITTER: Record<string, true> = { '#fff4c2': true, '#ffe08a': true, '#ffffff': true };
 /** Sprite size multiplier per shape (paper and leaves cover less of their quad than a soft dot). */
 const SHAPE_SIZE: readonly number[] = [1, 2.1, 2.6, 1.25, 1.35, 2.0];
 
@@ -84,7 +69,7 @@ varying float vFlip;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = aSize * uScale / max(0.05, -mv.z);
+  gl_PointSize = aSize * uScale / max(1.0, -mv.z);
   vAlpha = aAlpha;
   vColor = aColor;
   vShape = aLook.x;
@@ -186,14 +171,11 @@ export const createParticles = (capacity: number, additive: boolean): Particles 
   let dirty = false;
   // parsed colours, keyed by the CSS string (a handful of fixed palettes: no parsing per particle)
   const parsed = new Map<string, Color>();
-  const looks = new Map<string, ParticleShape>();
   const colorOf = (css: string): Color => {
     let c = parsed.get(css);
     if (!c) {
       c = new Color(css);
       parsed.set(css, c);
-      const key = css.toLowerCase();
-      looks.set(css, PALETTE_LOOK[key] ?? (additive && GLITTER[key] ? SHAPE_STAR : SHAPE_SOFT));
     }
     return c;
   };
@@ -219,7 +201,7 @@ export const createParticles = (capacity: number, additive: boolean): Particles 
     life[i] = p.life;
     maxLife[i] = p.life;
     const c = colorOf(p.color);
-    const shape = p.shape ?? looks.get(p.color) ?? SHAPE_SOFT;
+    const shape = p.shape ?? SHAPE_SOFT;
     baseSize[i] = p.size * (SHAPE_SIZE[shape] ?? 1);
     look[i * 2] = shape;
     look[i * 2 + 1] = Math.random() * 6.283;
