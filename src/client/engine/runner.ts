@@ -489,6 +489,10 @@ export const createRunner = (
     // target speed
     let target = modeSpeed();
     if (act && act.armed !== null) target = Math.max(target, WALK_SPEED);
+    // Inside a trap cell Pebble is committed: he always carries on to its centre, where the verdict
+    // plays. (Releasing a hold — or the UI disabling input the moment the server says "dead" — must
+    // never leave him parked halfway in, waiting for a death that only plays at the centre.)
+    if (trap) target = Math.max(target, WALK_SPEED);
     if (escaped) target = escapeArrived ? 0 : WALK_SPEED;
     if (target > spd) spd = Math.min(target, spd + ACC_UP * dt);
     else spd = Math.max(target, spd - ACC_DOWN * dt);

@@ -1,0 +1,83 @@
+// Runner movement edge cases found in the end-to-end QA pass.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Action } from '../../shared/rules';
+import { createGrid } from './grid';
+import { createRunner, type RunnerEvents } from './runner';
+
+/** A 1-wide corridor going north: (0,4) start .. (0,0) exit, trap 7 at (0,2) that looks like fire. */
+const corridor = () => {
+  const size = 5;
+  const open = new Array<number>(size * size).fill(0);
+  for (let y = 0; y < size; y++) open[y * size] = (y > 0 ? 1 << 0 : 0) | (y < size - 1 ? 1 << 2 : 0);
+  return { grid: createGrid(size, open), traps: [{ id: 7, x: 0, y: 2, looks: 'fire' as const }], exit: { x: 0, y: 0 } };
+};
+
+const events = (log: string[], hooks: Partial<RunnerEvents> = {}): RunnerEvents => ({
+  firstMove: () => log.push('firstMove'),
+  turned: () => undefined,
+  bump: () => log.push('bump'),
+  nope: () => undefined,
+  action: () => undefined,
+  queued: () => undefined,
+  enterCell: () => undefined,
+  enterTrap: (id, a) => {
+    log.push(`enterTrap ${id} ${a}`);
+    hooks.enterTrap?.(id, a);
+  },
+  die: (id) => log.push(`die ${id}`),
+  survive: (id) => log.push(`survive ${id}`),
+  escape: () => log.push('escape'),
+  escapeArrived: () => undefined,
+  freeze: () => log.push('freeze'),
+  modeChange: () => undefined,
+});
+
+const run = (r: { update: (dt: number) => void }, seconds: number): void => {
+  for (let t = 0; t < seconds; t += 1 / 60) r.update(1 / 60);
+};
+
+describe('runner', () => {
+  it('a hold released inside a trap cell still carries Pebble to the verdict (no soft-lock)', () => {
+    const { grid, traps, exit } = corridor();
+    const log: string[] = [];
+    let entered: { id: number; a: Action } | null = null;
+    const r = createRunner(grid, traps, exit, events(log, { enterTrap: (id, a) => (entered = { id, a }) }));
+    r.reset({ x: 0, y: 4 }, 0);
+    r.setHold(true, false);
+    for (let i = 0; i < 600 && entered === null; i++) r.update(1 / 60);
+    assert.deepEqual(entered, { id: 7, a: 'none' });
+    // the server says "dead" at once and the UI disables input, which ends the hold
+    r.resolveTrap(7, { survived: false, trueType: 'fire' });
+    r.setHold(false, false);
+    run(r, 2);
+    assert.ok(log.includes('die 7'), log.join(', '));
+    assert.equal(r.isDead(), true);
+  });
+
+  it('the same holds when the verdict arrives late (after the finger lifted)', () => {
+    const { grid, traps, exit } = corridor();
+    const log: string[] = [];
+    let entered = false;
+    const r = createRunner(grid, traps, exit, events(log, { enterTrap: () => (entered = true) }));
+    r.reset({ x: 0, y: 4 }, 0);
+    r.setHold(true, false);
+    for (let i = 0; i < 600 && !entered; i++) r.update(1 / 60);
+    r.setHold(false, false);
+    run(r, 0.5);
+    r.resolveTrap(7, { survived: true, trueType: 'fire' });
+    run(r, 1);
+    assert.ok(log.includes('survive 7'), log.join(', '));
+    // once across, letting go stops him again
+    assert.ok(r.speed() < 0.01);
+  });
+
+  it('stands still when nothing is held and no trap is being crossed', () => {
+    const { grid, traps, exit } = corridor();
+    const r = createRunner(grid, traps, exit, events([]));
+    r.reset({ x: 0, y: 4 }, 0);
+    run(r, 1);
+    assert.equal(r.speed(), 0);
+    assert.deepEqual(r.cell(), { x: 0, y: 4 });
+  });
+});

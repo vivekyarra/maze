@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "../dist/types/client-tests",
+    "tsBuildInfoFile": "../dist/types/client-tests/tsconfig.tsbuildinfo",
+    "types": ["node"],
+    "customConditions": ["browser"],
+    "rootDir": "../src/client"
+  },
+  "include": ["../src/client/**/*.test.ts"],
+  "exclude": [],
+  "references": [{ "path": "./tsconfig.client.json" }, { "path": "./tsconfig.shared.json" }]
+}

@@ -1,6 +1,6 @@
 // Game orchestrator: wires the 3D engine, the API and every UI layer together.
 import { canRunAsUser, exitExpandedMode } from '@devvit/web/client';
-import type { AttemptSummary, FinishResponse, InitResponse, TrapVerdict } from '../../shared/api';
+import type { ActiveRun, AttemptSummary, Bubble, FinishResponse, InitResponse, TrapVerdict } from '../../shared/api';
 import type { Cell } from '../../shared/maze/types';
 import type { TrapType } from '../../shared/rules';
 import { createSynth } from '../audio/synth';
@@ -102,6 +102,21 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
     overlay = o;
   };
 
+  /**
+   * Keyboard / screen-reader focus for a freshly opened layer: `sel` inside it, else the dialog itself
+   * (announced by its label; Tab then reaches its buttons). Result cards deliberately take focus on the
+   * card, not on "Try again": a late Space press from the run must never spend a life.
+   */
+  const focusIn = (o: Overlay | null, sel?: string): void => {
+    if (!o) return;
+    requestAnimationFrame(() => {
+      if (!o.el.isConnected) return;
+      const target = (sel ? o.panel.querySelector<HTMLElement>(sel) : null) ?? o.panel;
+      if (target === o.panel && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+      target.focus({ preventScroll: true });
+    });
+  };
+
   // ---------- HUD ----------
   let engine: Engine | null = null;
   const eng = (): Engine => {
@@ -133,6 +148,8 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
         const r = await net.trap(id, { trapId, action });
         const v = r.verdict;
         if (v) {
+          // re-crossing a trap (walking back, or a resumed run) answers with the same verdict again
+          verdicts = verdicts.filter((x) => x.trapId !== v.trapId);
           verdicts.push(v);
           setTimeout(() => eng().showVerdict(v), 0);
         }
@@ -258,6 +275,7 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
         muted: synth.isMuted(),
       })
     );
+    focusIn(overlay, '.cta');
   };
 
   const startRun = async (e: MouseEvent): Promise<void> => {
@@ -271,27 +289,8 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
       // finish request then lands just as late, and the two latencies cancel (result time = HUD time).
       const sentAt = performance.now();
       const res = await net.startAttempt();
-      attemptId = res.attemptId;
       livesUsed = res.livesUsed;
-      verdicts = [];
-      summary = null;
-      setOverlay(null);
-      phase = 'run';
-      hud.resetTimer();
-      hud.setMode('stop', false);
-      hud.setLives(livesLeft(), init.livesTotal, livesLeft());
-      hud.setMuted(synth.isMuted());
-      hud.setVisible(true);
-      pushInset();
-      hud.startTimer(sentAt);
-      E.startRun(res.bubbles);
-      E.setInputEnabled(true);
-      synth.setAmbient(true);
-      synth.duck(false);
-      if (isFirstVisit()) {
-        hud.pulseControls();
-        markVisited();
-      }
+      beginRun(res.attemptId, res.bubbles, sentAt, livesLeft());
     } catch {
       // wordless failure: the button shakes and comes back
       synth.ui('deny');
@@ -302,6 +301,35 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
     } finally {
       starting = false;
     }
+  };
+
+  /** Enter the run phase for an attempt the server has open (fresh, or resumed after a reload). */
+  const beginRun = (id: string, bubbles: Bubble[], clockSince: number, popHeart: number): void => {
+    attemptId = id;
+    verdicts = [];
+    summary = null;
+    setOverlay(null);
+    phase = 'run';
+    hud.resetTimer();
+    hud.setMode('stop', false);
+    hud.setLives(livesLeft(), init.livesTotal, popHeart);
+    hud.setMuted(synth.isMuted());
+    hud.setVisible(true);
+    pushInset();
+    hud.startTimer(clockSince);
+    E.startRun(bubbles);
+    E.setInputEnabled(true);
+    synth.setAmbient(true);
+    synth.duck(false);
+    if (isFirstVisit()) {
+      hud.pulseControls();
+      markVisited();
+    }
+  };
+
+  /** The page was reloaded (or reopened) mid-run: carry on from the entrance; the clock never stopped. */
+  const resumeRun = (a: ActiveRun): void => {
+    beginRun(a.attemptId, a.bubbles, performance.now() - a.elapsedMs, -1);
   };
 
   const resultCommon = {
@@ -369,6 +397,7 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
         }
       )
     );
+    focusIn(overlay);
   };
 
   const toFill = (r: FinishResponse): EscapeFill => ({
@@ -443,6 +472,7 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
       }
     );
     setOverlay(escapeCard);
+    focusIn(escapeCard);
   };
 
   /** Wordless network dialog: dazed Pebble, a struck-out signal, optional extra row, one round button. */
@@ -465,6 +495,7 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
       label
     );
     synth.ui('deny');
+    focusIn(ov, 'button');
     return ov;
   };
 
@@ -528,6 +559,7 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
         }
       },
     });
+    focusIn(pauseOv, '.resume');
   };
   const resume = (): void => {
     if (!pauseOv) return;
@@ -568,6 +600,7 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
 
   // ---------- go ----------
   const intent = takeIntent();
-  if (init.canGhost && intent === 'ghost') void startGhost();
+  if (init.active) resumeRun(init.active);
+  else if (init.canGhost && intent === 'ghost') void startGhost();
   else showReadyCard();
 };
