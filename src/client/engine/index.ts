@@ -429,7 +429,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const t = tierAt(governor.tier());
     kit.setQuality(t.post);
     kit.setShadowMapSize(t.shadowMap);
-    maze3d?.setDetail(t.grass, t.wallDetail);
+    maze3d?.setDetail(t.grass, t.wallDetail, t.grassBlades);
     traps?.setDetail(t.particles);
     particleK = t.particles;
     resize();

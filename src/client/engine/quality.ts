@@ -17,17 +17,19 @@ export type QualityTier = {
   post: 0 | 1 | 2;
   /** Fraction of the grass clumps drawn. */
   grass: number;
+  /** Blades drawn per grass clump (of GRASS_BLADES): slow tiers thin every clump, not only fewer clumps. */
+  grassBlades: number;
   /** 1 = four noise taps in the wall weathering shader, 0 = two. */
   wallDetail: 0 | 1;
   /** Multiplier on particle bursts / ember rate. */
   particles: number;
 };
 
-const HIGH: QualityTier = { name: 'high', maxPixelRatio: 2, minPixelRatio: 1, pixelBudget: 4.2e6, shadowMap: 1024, post: 2, grass: 1, wallDetail: 1, particles: 1 };
+const HIGH: QualityTier = { name: 'high', maxPixelRatio: 2, minPixelRatio: 1, pixelBudget: 4.2e6, shadowMap: 1024, post: 2, grass: 1, grassBlades: 16, wallDetail: 1, particles: 1 };
 export const TIERS: readonly QualityTier[] = [
-  { name: 'minimal', maxPixelRatio: 1, minPixelRatio: 0.7, pixelBudget: 0.9e6, shadowMap: 512, post: 0, grass: 0.3, wallDetail: 0, particles: 0.4 },
-  { name: 'low', maxPixelRatio: 1.25, minPixelRatio: 0.85, pixelBudget: 1.4e6, shadowMap: 512, post: 1, grass: 0.5, wallDetail: 0, particles: 0.6 },
-  { name: 'medium', maxPixelRatio: 1.5, minPixelRatio: 1, pixelBudget: 2.3e6, shadowMap: 1024, post: 1, grass: 0.75, wallDetail: 1, particles: 1 },
+  { name: 'minimal', maxPixelRatio: 1, minPixelRatio: 0.7, pixelBudget: 0.9e6, shadowMap: 512, post: 0, grass: 0.3, grassBlades: 12, wallDetail: 0, particles: 0.4 },
+  { name: 'low', maxPixelRatio: 1.25, minPixelRatio: 0.85, pixelBudget: 1.4e6, shadowMap: 512, post: 1, grass: 0.5, grassBlades: 13, wallDetail: 0, particles: 0.6 },
+  { name: 'medium', maxPixelRatio: 1.5, minPixelRatio: 1, pixelBudget: 2.3e6, shadowMap: 1024, post: 1, grass: 0.75, grassBlades: 16, wallDetail: 1, particles: 1 },
   HIGH,
 ];
 export const TOP_TIER = TIERS.length - 1;
@@ -35,6 +37,11 @@ export const TOP_TIER = TIERS.length - 1;
 export const MAX_DPR = 2;
 
 export const tierAt = (i: number): QualityTier => TIERS[Math.max(0, Math.min(TOP_TIER, Math.round(i)))] ?? HIGH;
+
+/** Blades in one full grass clump. */
+export const GRASS_BLADES = 16;
+/** Blades per clump for a tier known only by its grass fraction (callers that pass just `grass`). */
+export const grassBladesFor = (grass: number): number => TIERS.find((t) => t.grass === grass)?.grassBlades ?? GRASS_BLADES;
 
 
 export type DeviceHints = {
