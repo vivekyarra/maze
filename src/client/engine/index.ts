@@ -169,7 +169,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   const TRAIL_BACK = 3.5;
   const NO_YAW = Number.NaN;
   /** True when the camera could sit anywhere on the straight line from Pebble to (bx, bz). */
-  const rayFree = (bx: number, bz: number): boolean => {
+  const rayFree = (bx: number, bz: number, margin: number): boolean => {
     if (!grid) return true;
     const dx = bx - mpos.x;
     const dz = bz - mpos.z;
@@ -177,7 +177,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const steps = Math.max(1, Math.ceil(len / 0.14));
     for (let i = 2; i <= steps; i++) {
       const f = i / steps;
-      if (!grid.pointFree(mpos.x + dx * f, mpos.z + dz * f, 0.21)) return false;
+      if (!grid.pointFree(mpos.x + dx * f, mpos.z + dz * f, margin)) return false;
     }
     return true;
   };
@@ -187,12 +187,22 @@ export const createEngine: CreateEngine = (container, callbacks) => {
    * while the inner corner post is not in the way, then swings in behind him. NaN = no usable trail.
    */
   const trailYaw = (): number => {
+    const fat = trailReach(0.4);
+    if (!Number.isNaN(fat)) return fat;
+    // between two turns in a row: a line that only just clears the corner post
+    return trailReach(0.24);
+  };
+  const trailReach = (margin: number): number => {
     let px = mpos.x;
     let pz = mpos.z;
     let acc = 0;
     let bestX = 0;
     let bestZ = 0;
     let bestAcc = 0;
+    // the first hidden point after the best one: the edge of what the camera can reach lies between them
+    let edgeX = 0;
+    let edgeZ = 0;
+    let edge = false;
     for (let k = 1; k <= trailLen; k++) {
       const i = (trailHead - k + TRAIL_N * 2) % TRAIL_N;
       let qx = trailX[i] ?? 0;
@@ -205,18 +215,39 @@ export const createEngine: CreateEngine = (container, callbacks) => {
         qz = pz + (qz - pz) * f;
       }
       acc = last ? TRAIL_BACK : acc + seg;
-      // every third crumb is enough (they are 0.18 apart); always test the last one
-      if ((last || k % 3 === 0) && acc > 0.5 && rayFree(qx, qz)) {
-        bestX = qx;
-        bestZ = qz;
-        bestAcc = acc;
+      if (acc > 0.5) {
+        if (rayFree(qx, qz, margin)) {
+          bestX = qx;
+          bestZ = qz;
+          bestAcc = acc;
+          edge = false;
+        } else if (bestAcc > 0 && !edge) {
+          edgeX = qx;
+          edgeZ = qz;
+          edge = true;
+        }
       }
       if (last) break;
       px = qx;
       pz = qz;
     }
     // short trail (start of a run, just turned on the spot): only trust it once it has some length
-    return bestAcc > 1.2 ? Math.atan2(bestX - mpos.x, bestZ - mpos.z) : NO_YAW;
+    if (bestAcc <= 1.2) return NO_YAW;
+    if (edge) {
+      // crumbs are 0.18 apart: home in on the edge, so the yaw glides instead of stepping crumb by crumb
+      for (let n = 0; n < 4; n++) {
+        const mx = (bestX + edgeX) / 2;
+        const mz = (bestZ + edgeZ) / 2;
+        if (rayFree(mx, mz, margin)) {
+          bestX = mx;
+          bestZ = mz;
+        } else {
+          edgeX = mx;
+          edgeZ = mz;
+        }
+      }
+    }
+    return Math.atan2(bestX - mpos.x, bestZ - mpos.z);
   };
   const dropTrail = (): void => {
     trailLen = 0;
@@ -783,7 +814,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     let look = -1;
     stepTint(dtReal);
     const heroTarget = !running && !ghost && !glide && !death && !escape ? 1 : 0;
-    hero = heroTarget > hero ? Math.min(1, hero + dtReal / 0.9) : Math.max(0, hero - dtReal / 0.8);
+    // reduced motion: no half-circle orbit round Pebble, the view cuts between the two shots
+    const heroCut = reduced && hero !== heroTarget;
+    if (heroCut) hero = heroTarget;
+    else hero = heroTarget > hero ? Math.min(1, hero + dtReal / 0.9) : Math.max(0, hero - dtReal / 0.8);
     pose.greet = heroTarget === 1;
     if (ghost || glide) {
       stepGhost(dtReal);
@@ -826,7 +860,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       f.x = maze.exit.x * CELL;
       f.z = maze.exit.y * CELL;
     }
-    rig.update(dtReal, f, grid, reduced);
+    if (heroCut) rig.snap(f, grid);
+    else rig.update(dtReal, f, grid, reduced);
     if (debugPose) {
       camera.position.set(debugPose[0] ?? 0, debugPose[1] ?? 0, debugPose[2] ?? 0);
       camera.lookAt(debugPose[3] ?? 0, debugPose[4] ?? 0, debugPose[5] ?? 0);
