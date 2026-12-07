@@ -329,7 +329,7 @@ describe('maze quality gate', () => {
       assert.ok(m.maxTrapGap <= limits.maxTrapGap);
       counts.set(m.trapCount, (counts.get(m.trapCount) ?? 0) + 1);
     }
-    // 8-10 traps, even. With every trap 12+ cells down its own straight, the 17x17 route holds 7 trap
+    // 6-8 traps. With every trap 12+ cells down its own straight, the 17x17 route holds 6 trap
     // lanes; 3 decoy branches usually fit around it (10 traps), otherwise 1 (8 traps).
     for (const n of counts.keys())
       assert.ok(n >= MIN_TRAPS && n <= MAX_TRAPS && n % 2 === 0, String(n));
@@ -464,7 +464,7 @@ describe('maze quality gate', () => {
         metrics.firstTrapAfterTurn,
         (afterTurn.get(metrics.firstTrapAfterTurn) ?? 0) + 1
       );
-      // Still 8-10 traps, one of them meaningfully disguised.
+      // Still 6-8 traps, one of them meaningfully disguised.
       assert.ok(m.traps.length >= MIN_TRAPS && m.traps.length <= MAX_TRAPS);
       assert.equal(
         m.traps.filter((t) => isMeaningfulDisguise(t.real, t.looks)).length,
@@ -964,7 +964,7 @@ describe('runner-style mazes: long lanes, traps seen 3 s ahead', () => {
     });
   });
 
-  it('long lanes, still a real maze (branches, dead ends, loops), 30-45 s running / 55-80 s walking', () => {
+  it('long lanes, still a real maze (branches, dead ends, loops), 24-39 s running / 43-71 s walking', () => {
     const segs: number[] = [];
     let routeSteps = 0;
     let lanesSteps = 0;
@@ -1010,14 +1010,14 @@ describe('runner-style mazes: long lanes, traps seen 3 s ahead', () => {
         (d, i) => d + (back[i] ?? 0) === steps
       ).length;
       assert.equal(onShortest, route.length, `${seed}: shortcut`);
-      // A clean run of the route: 30-45 s at a run, 55-80 s at a walk.
+      // A clean run of the route: 24-39 s at a run, 43-71 s at a walk (6 route traps, easier).
       assert.ok(steps >= limits.minPathLength && steps <= limits.maxPathLength);
       assert.ok(
-        steps / RUN_SPEED >= 30 && steps / RUN_SPEED <= 45,
+        steps / RUN_SPEED >= 24 && steps / RUN_SPEED <= 39,
         `${seed}: ${steps} steps`
       );
       assert.ok(
-        steps / WALK_SPEED >= 55 && steps / WALK_SPEED <= 80,
+        steps / WALK_SPEED >= 43 && steps / WALK_SPEED <= 71,
         `${seed}: ${steps} steps`
       );
     });
