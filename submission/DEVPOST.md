@@ -24,7 +24,7 @@ Every daily puzzle asks *"can you solve it?"*. We wanted one that asks *"who do 
 - **Devvit Web** (0.15) with a Hono server, Redis and the Reddit API; client built with Vite + TypeScript.
 - **three.js** third-person maze with an original mascot, **Pebble**, animated procedurally (waddle, run lean, squash-and-stretch jump, curl-up roll, comic deaths). All textures and sounds are generated in code — no external assets, no external fetches.
 - **Server-held secrets.** The maze, including every trap's true type, is generated on the server from the date plus a secret seed. Runners only ever receive what traps *look like*; each trap is resolved by the server the moment you step into it, so the lie survives DevTools.
-- **Fair bubble queue.** Every ghost whisper is shown to the next runner who hasn't seen it (first come, first served); once all are used they're recycled by fewest views; you never see your own; empty traps fall back to a clearly-labelled house spirit, *The Old Keeper*.
+- **Fair bubble queue.** Every ghost whisper is shown to the next runner who hasn't seen it (first come, first served); once all are used they're recycled by fewest views; you never see your own. Every bubble is a real player: no bots, no pretend ghosts. A trap nobody has whispered on yet has no bubble.
 - **Anti-cheat finish.** The client submits the path it walked; the server validates it against the walls, checks that every trap on the path was survived in this attempt and that the time is physically possible.
 - **Multi-touch controls** designed for one thumb: hold anywhere to walk (or tap frosted-glass Walk/Run buttons for hands-free movement), swipe to turn, jump and roll — even while another finger is holding.
 

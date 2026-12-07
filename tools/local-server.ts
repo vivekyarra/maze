@@ -11,13 +11,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { Hono, type Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
-import {
-  correctAction,
-  isMeaningfulDisguise,
-  TRAP_TYPES,
-} from '../src/shared/rules';
+import { correctAction } from '../src/shared/rules';
 import { shortestRoute } from '../src/shared/maze/quality';
-import { Rng } from '../src/shared/maze/rng';
 import { createMemoryStore } from '../src/server/core/memoryStore';
 import type { RedditPort } from '../src/server/core/posts';
 import { createServices } from '../src/server/core/services';
@@ -56,41 +51,16 @@ const reddit: RedditPort = {
 const store = createMemoryStore();
 const { game, posts } = createServices(store, reddit);
 
-const FAKE_GHOSTS = [
-  'meera_k',
-  'rahul_builds',
-  'pixel_nomad',
-  'grumpy_gnome',
-  'sandy_toes',
-  'concrete_cat',
-  'hedge_witch',
-  'maze_runner_99',
-  'quiet_otter',
-  'fern_gully',
-];
-
 const seedDemoMaze = async (): Promise<void> => {
   const maze = await game.mazes.createDemoMaze({
     id: 'demo-local',
     seed: 'trust-me-local-demo',
   });
   await game.mazes.linkPost(maze.id, LOCAL_POST_ID);
-  const rng = new Rng('local-ghosts');
-  let count = 0;
-  for (const trap of maze.traps) {
-    // ~1.5 whispers per trap, about half honest
-    const n = trap.id % 2 === 0 ? 2 : 1;
-    for (let i = 0; i < n && count < 18; i++) {
-      const name =
-        FAKE_GHOSTS[(trap.id * 3 + i) % FAKE_GHOSTS.length] ?? 'meera_k';
-      const lies = TRAP_TYPES.filter((t) => isMeaningfulDisguise(trap.real, t));
-      const claim = rng.chance(0.5) ? trap.real : rng.pick(lies);
-      await game.seedComment(maze, { uid: name, name }, trap.id, claim);
-      count++;
-    }
-  }
+  // No pretend ghosts: bubbles only come from real whispers (become a ghost in a second browser
+  // profile / user to leave one).
   console.log(
-    `Seeded ${count} ghost comments on "${maze.name}" (${maze.traps.length} traps)`
+    `Demo maze "${maze.name}" (${maze.traps.length} traps), no whispers yet`
   );
 };
 

@@ -5,7 +5,6 @@
 // exactly the serving order: unused comments first-come-first-served, then fewest views (oldest first).
 import type { TrapType } from '../../shared/rules';
 import type { MazeFull, Trap } from '../../shared/maze/types';
-import { houseClaim } from '../../shared/maze/validate';
 import { K } from './keys';
 import {
   parseComment,
@@ -15,7 +14,6 @@ import {
 } from './parse';
 import type { Store } from './store';
 
-export const HOUSE_NAME = 'The Old Keeper';
 const PAGE = 10;
 const MAX_SCORE = 1_000_000_000;
 
@@ -46,15 +44,6 @@ export const createBubbles = (store: Store): Bubbles => {
   const count = (mazeId: string, trapId: number): Promise<number> =>
     store.zCard(K.cviews(mazeId, trapId));
 
-  const houseBubble = (maze: MazeFull, trap: Trap): AssignedBubble => ({
-    trapId: trap.id,
-    commentId: `house:${trap.id}`,
-    ghostUid: null,
-    username: HOUSE_NAME,
-    claim: houseClaim(maze.id, maze, trap),
-    isHouse: true,
-  });
-
   // Round trips per trap: 1 zRange page + 1 mGet of its comments + 1 zIncrBy (traps run in parallel).
   const pickForTrap = async (
     maze: MazeFull,
@@ -67,9 +56,8 @@ export const createBubbles = (store: Store): Bubbles => {
         by: 'score',
         limit: { offset, count: PAGE },
       });
-      // No real whispers at all => the house spirit (it vanishes as soon as real comments exist).
-      if (page.length === 0)
-        return offset === 0 ? houseBubble(maze, trap) : null;
+      // Bubbles only ever come from real players: no whispers on a trap => no bubble.
+      if (page.length === 0) return null;
       const raw = await store.mGet(
         page.map((entry) => K.comment(maze.id, entry.member))
       );

@@ -30,7 +30,7 @@ export const DISGUISED_TRAPS = 1;
 
 /**
  * The first traps on the route teach the game: always honest, the first looks like fire (jump), the
- * second like thorns (roll), and the house spirit tells the truth on them.
+ * second like thorns (roll).
  */
 export const TEACHING_TRAPS = 3;
 

@@ -145,7 +145,7 @@ The core feeling: *"u/rahul says it's thorns. It looks like fire. Do I trust a s
   - When a runner starts an attempt, the server assigns, for each trap, the **next unused comment** (excluding the runner's own comments).
   - **A comment counts as "used" as soon as it is shown to one runner** (assigned = seen).
   - When all comments on a trap are used, **reuse**: assign the comment with the fewest views (never the runner's own).
-  - If a trap has **no ghost comments at all**, show a bubble from a clearly labelled **house spirit** — `🕯 The Old Keeper (game character)` — whose claim is always truthful on the first three route traps and on the disguised trap, and truthful 50% of the time (seeded) elsewhere. House spirits are never presented as real users and vanish as soon as real comments exist.
+  - If a trap has **no ghost comments at all**, it shows **no bubble**. Bubbles only ever come from real players' whispers: no house spirit, no pretend ghosts (the web demo and the local dev server seed none either).
 - Runners **never see their own comments**.
 
 ### 6.4 Ghost outcomes & daily titles
@@ -238,7 +238,7 @@ Viewport: fit all devices without scrolling; portrait-first; letterbox with them
 ## 13. Getting real ghosts before judging (critical for winning)
 - Judges usually play alone. Signs only shine if real people played earlier.
 - **Demo post plan:** create a dedicated demo maze post ~3 days before the deadline; recruit 20–40 real players (developer's friends; Feedback Friday post on r/Devvit; post on r/GamesOnReddit; maze shares) so the demo maze has many real ghost bubbles with real usernames, honest and lying.
-- House spirits (6.3) cover any empty trap.
+- Empty traps show no bubble until a real ghost whispers on them (6.3).
 - Judges can experience ghost mode themselves after their 3 lives (fast: 3 short attempts are fine).
 - Include a judges' note in README/Devpost: "Use your 3 lives, then Become a Ghost to see the truth."
 
@@ -346,7 +346,7 @@ Validate against `node_modules/@devvit/shared-types/schemas/config-file.v1.json`
 
 ## 16. Testing
 - `npm run build`, `npm run test:types`, `npm run lint` pass.
-- Unit tests (`npm run test:unit`): maze generator determinism & solvability; traps never adjacent/at junctions; ~10% meaningful disguises (one per daily maze); bubble queue (first-come order, seen = used, reuse by fewest views, never own, house spirit fallback); trap resolution table; saved/conned counting; finish validation; lives never exceed 3.
+- Unit tests (`npm run test:unit`): maze generator determinism & solvability; traps never adjacent/at junctions; ~10% meaningful disguises (one per daily maze); bubble queue (first-come order, seen = used, reuse by fewest views, never own, no bubble without a real whisper); trap resolution table; saved/conned counting; finish validation; lives never exceed 3.
 - Manual via `npm run dev` (devvit playtest) on phone (Reddit iOS/Android app) and desktop: dual touch (hold + swipe), glass buttons toggle, turning buffer, first-run hints, death → result → try again → ghost mode → bubbles appear for a second account.
 
 ---
@@ -359,7 +359,7 @@ Validate against `node_modules/@devvit/shared-types/schemas/config-file.v1.json`
 
 **M2 — Rules + server (1 day):** server-generated daily maze with secret true types, lives/attempts, trap resolution endpoint, death reveal, finish, timer, result card, leaderboard, streak, splash card, daily scheduler post.
 
-**M3 — Ghosts (1 day):** ghost mode flow, comments, bubble queue & reuse, house spirits, saved/conned, daily Saviour & Con Artist, "Who you trusted" reveal, profile links, share to comments, subscribe.
+**M3 — Ghosts (1 day):** ghost mode flow, comments, bubble queue & reuse, saved/conned, daily Saviour & Con Artist, "Who you trusted" reveal, profile links, share to comments, subscribe.
 
 **M4 — Polish (½ day):** audio, death comedy, hints, accessibility, performance, copy. Then create the demo post and start recruiting players.
 

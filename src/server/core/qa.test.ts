@@ -74,7 +74,9 @@ describe('resume after reload', () => {
     assert.deepEqual(init.active.bubbles, start.bubbles);
     assert.equal(init.livesUsed, 1);
     // nobody else sees it
-    const other = await env.game.init(maze, player('other'), { subredditName: 's' });
+    const other = await env.game.init(maze, player('other'), {
+      subredditName: 's',
+    });
     assert.equal(other.active, undefined);
     const anon = await env.game.init(maze, null, { subredditName: 's' });
     assert.equal(anon.active, undefined);
@@ -87,16 +89,28 @@ describe('resume after reload', () => {
     const p = player('done');
     const a = await env.game.startAttempt(maze, p);
     env.advance(120_000);
-    await env.game.resolveTrap(a.attemptId, p, { trapId: t.id, action: wrongAction(t) });
-    assert.equal((await env.game.init(maze, p, { subredditName: 's' })).active, undefined);
+    await env.game.resolveTrap(a.attemptId, p, {
+      trapId: t.id,
+      action: wrongAction(t),
+    });
+    assert.equal(
+      (await env.game.init(maze, p, { subredditName: 's' })).active,
+      undefined
+    );
 
     const b = await env.game.startAttempt(maze, p);
     await env.game.abort(b.attemptId, p);
-    assert.equal((await env.game.init(maze, p, { subredditName: 's' })).active, undefined);
+    assert.equal(
+      (await env.game.init(maze, p, { subredditName: 's' })).active,
+      undefined
+    );
 
     await env.game.startAttempt(maze, p);
     env.advance(59 * 60_000);
-    assert.equal((await env.game.init(maze, p, { subredditName: 's' })).active, undefined);
+    assert.equal(
+      (await env.game.init(maze, p, { subredditName: 's' })).active,
+      undefined
+    );
   });
 
   it('the resumed run still works: re-crossing a resolved trap needs the right move again', async () => {
@@ -106,10 +120,16 @@ describe('resume after reload', () => {
     const p = player('again');
     const { attemptId } = await env.game.startAttempt(maze, p);
     env.advance(120_000);
-    const ok = await env.game.resolveTrap(attemptId, p, { trapId: t.id, action: rightAction(t) });
+    const ok = await env.game.resolveTrap(attemptId, p, {
+      trapId: t.id,
+      action: rightAction(t),
+    });
     assert.equal(ok.survived, true);
     // "reload": back at the entrance, same attempt, the trap again — wrong this time
-    const again = await env.game.resolveTrap(attemptId, p, { trapId: t.id, action: wrongAction(t) });
+    const again = await env.game.resolveTrap(attemptId, p, {
+      trapId: t.id,
+      action: wrongAction(t),
+    });
     assert.equal(again.survived, false);
     assert.ok(again.summary);
     // the death is recorded like any other: stats + a shareable result
