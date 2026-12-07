@@ -1,6 +1,6 @@
 // Maze quality metrics + the gate every generated daily maze must pass ("every daily maze must be a good
 // one"). Pure and deterministic; used by the generator (retry loop), tests and the stats tooling.
-import { GRID_SIZE, MAX_TRAPS, MIN_TRAPS } from '../rules';
+import { GRID_SIZE, MAX_TRAPS, MIN_TRAPS, type TrapType } from '../rules';
 import { DX, DY, type Dir } from './types';
 
 /** The structural subset of a maze the analysis needs (MazeFull and RunnerMaze both fit). */
@@ -11,7 +11,8 @@ export type QualityMaze = {
   /** Facing at the entrance (optional: layouts without it skip the opening-corridor rule). */
   startDir?: Dir;
   exit: { x: number; y: number };
-  traps: readonly { id: number; x: number; y: number }[];
+  /** `looks` is optional: without it the look-variety rule is skipped. */
+  traps: readonly { id: number; x: number; y: number; looks?: TrapType }[];
 };
 
 export type MazeMetrics = {
@@ -21,6 +22,8 @@ export type MazeMetrics = {
   pathTurns: number;
   /** Cells with exactly one opening. */
   deadEnds: number;
+  /** Cells on the shortest route with 3+ openings: the choices a runner makes along the way. */
+  routeJunctions: number;
   trapCount: number;
   /** Traps on (some) shortest route. */
   trapsOnPath: number;
@@ -59,6 +62,20 @@ export type MazeMetrics = {
    * direction, all the way to the wall). Must be 0: no trap is met or seen before the first turn.
    */
   openingTraps: number;
+  /** Straight, turn-free approach of each trap (`trapApproach`), in `traps` order. */
+  trapApproaches: number[];
+  /** Smallest approach of an on-path trap (Infinity with none). */
+  minPathTrapApproach: number;
+  /** Smallest approach of an off-path trap (Infinity with none). */
+  minOffPathTrapApproach: number;
+  /** Fewest free cells between two traps on the same open straight line (Infinity if no such pair). */
+  minSameStraightCells: number;
+  /** Lengths (steps) of the shortest route's straight segments, between turns, start first. */
+  routeSegments: number[];
+  /** Looks of the on-path traps in walking order (empty when the traps carry no looks). */
+  pathLooks: TrapType[];
+  /** Longest run of the same look in a row along `pathLooks`. */
+  maxSameLookRun: number;
 };
 
 export type QualityLimits = {
@@ -72,6 +89,15 @@ export type QualityLimits = {
   maxFirstTrapIndex: number;
   /** The first on-path trap comes at most this many steps after the route's first turn. */
   maxFirstTrapAfterTurn: number;
+  /**
+   * Every trap has a straight, turn-free approach of at least this many cells (`trapApproach`), so it
+   * is seen and decided on well before (6 cells = 1.5 s at a run, 2.7 s at a walk).
+   */
+  minTrapApproach: number;
+  /** Two traps on the same open straight line have at least this many free cells between them. */
+  minSameStraightCells: number;
+  /** On-path traps show every look at least once and never the same look more often in a row. */
+  maxSameLookRun: number;
   /** Consecutive on-path traps must be at least this many steps apart. */
   minTrapGap: number;
   maxTrapGap: number;
@@ -81,6 +107,10 @@ export type QualityLimits = {
   minStartDistance: number;
   /** The opening corridor (straight run from the entrance in `startDir`) is at least this long. */
   minStartRun: number;
+  /** The route passes at least this many junctions (a real maze, not one long snake). */
+  minRouteJunctions: number;
+  /** At least this many dead ends (branches that go nowhere). */
+  minDeadEnds: number;
 };
 
 export type MazeQuality = {
@@ -97,18 +127,27 @@ const NS = (1 << 0) | (1 << 2);
 const EW = (1 << 1) | (1 << 3);
 
 /**
- * Tuned for the daily GRID_SIZE maze: one first-timer attempt ~60-90 s walking at 2.2 cells/s, i.e. a
- * route of ~30-50 steps plus a wrong turn or two and a short stop at each trap.
+ * Tuned for the daily GRID_SIZE maze: one first-timer attempt ~60-90 s at 2.2-4 cells/s, i.e. a route
+ * of long straight runs (every trap seen 6+ cells ahead) plus a wrong turn or two and a short stop at
+ * some traps.
  */
 const DAILY = {
-  minPathLength: 28,
-  maxPathLength: 56,
-  minFirstTrapIndex: 4,
-  // Absolute cap; the binding rule is "after the first turn, within maxFirstTrapAfterTurn steps".
-  maxFirstTrapIndex: 12,
-  maxFirstTrapAfterTurn: 6,
-  maxTrapGap: 12,
+  minPathLength: 44,
+  maxPathLength: 68,
+  minFirstTrapIndex: 9,
+  // Absolute cap; the binding rule is "after the first turn, with a full approach, not far after".
+  maxFirstTrapIndex: 14,
+  maxFirstTrapAfterTurn: 8,
+  maxTrapGap: 16,
+  minTrapApproach: 6,
 } as const;
+
+/**
+ * Minimum straight approach for a maze of `size`: 6 from the daily size up; smaller grids cannot fit a
+ * 6-cell approach plus straight cells around the trap in one row, so they get less (fallback only).
+ */
+const approachFor = (size: number): number =>
+  Math.max(2, Math.min(DAILY.minTrapApproach, size - 5));
 
 /** Limits for a maze of `size` (daily-size values are the tuned ones; other sizes scale by area). */
 export const qualityLimits = (size: number = GRID_SIZE): QualityLimits => {
@@ -125,14 +164,25 @@ export const qualityLimits = (size: number = GRID_SIZE): QualityLimits => {
     maxPathLength:
       Math.round(DAILY.maxPathLength * area) + (size === GRID_SIZE ? 0 : 10),
     minOnPathShare: 0.7,
-    minFirstTrapIndex: DAILY.minFirstTrapIndex,
-    maxFirstTrapIndex: Math.max(6, Math.round(DAILY.maxFirstTrapIndex * side)),
-    maxFirstTrapAfterTurn: DAILY.maxFirstTrapAfterTurn,
+    minFirstTrapIndex: Math.min(DAILY.minFirstTrapIndex, approachFor(size) + 3),
+    maxFirstTrapIndex: Math.max(
+      approachFor(size) + 8,
+      Math.round(DAILY.maxFirstTrapIndex * side)
+    ),
+    maxFirstTrapAfterTurn: Math.min(
+      DAILY.maxFirstTrapAfterTurn,
+      approachFor(size) + 2
+    ),
+    minTrapApproach: approachFor(size),
+    minSameStraightCells: 4,
+    maxSameLookRun: 2,
     minTrapGap: 3,
     maxTrapGap: Math.max(8, Math.round(DAILY.maxTrapGap * side)),
     minTrapDistance: 3,
     minStartDistance: 3,
     minStartRun: Math.min(3, size - 1),
+    minRouteJunctions: 3,
+    minDeadEnds: 4,
   };
 };
 
@@ -199,6 +249,100 @@ export const straightApproach = (
     return n;
   };
   return [run(dirs[0]), run(dirs[1])];
+};
+
+/**
+ * The straight, turn-free approach to `cell`: how many cells a player walking towards it on a shortest
+ * route from the entrance moves through in a straight line (with line of sight) before reaching it,
+ * counted from the last cell where such a player could have turned (that cell included). `dist` holds
+ * BFS distances from the entrance. Walking back from the cell, a cell continues the straight only when
+ * its only way in on a shortest route is the cell straight behind it; a cell with another (side) way
+ * in, or with no way in (the entrance), is where the approach starts. 0 when ambiguous.
+ */
+export const trapApproach = (
+  m: { size: number; open: readonly number[] },
+  dist: readonly number[],
+  cell: number
+): number => {
+  const preds = (i: number): Dir[] => {
+    const x = i % m.size;
+    const y = Math.floor(i / m.size);
+    const here = dist[i] ?? -1;
+    return DIRS.filter((d) => {
+      if (here <= 0 || ((m.open[i] ?? 0) & (1 << d)) === 0) return false;
+      const nx = x + (DX[d] ?? 0);
+      const ny = y + (DY[d] ?? 0);
+      if (nx < 0 || ny < 0 || nx >= m.size || ny >= m.size) return false;
+      return (dist[idxOf(m.size, nx, ny)] ?? -1) === here - 1;
+    });
+  };
+  const first = preds(cell);
+  const back = first[0];
+  if (first.length !== 1 || back === undefined) return 0;
+  const step = (DX[back] ?? 0) + (DY[back] ?? 0) * m.size;
+  let n = 0;
+  for (let cur = cell + step; ; cur += step) {
+    n++;
+    const p = preds(cur);
+    if (p.length !== 1 || p[0] !== back) return n;
+  }
+};
+
+/**
+ * Free cells between `cell` and the nearest other trap cell on the same open straight line (either
+ * way along either axis, through open sides only); Infinity when there is none.
+ */
+export const sameStraightGap = (
+  m: { size: number; open: readonly number[] },
+  cell: number,
+  trapCells: ReadonlySet<number>
+): number => {
+  let best = Infinity;
+  for (const d of DIRS) {
+    let x = cell % m.size;
+    let y = Math.floor(cell / m.size);
+    for (let between = 0; ; between++) {
+      if (((m.open[idxOf(m.size, x, y)] ?? 0) & (1 << d)) === 0) break;
+      x += DX[d] ?? 0;
+      y += DY[d] ?? 0;
+      if (x < 0 || y < 0 || x >= m.size || y >= m.size) break;
+      if (trapCells.has(idxOf(m.size, x, y))) {
+        best = Math.min(best, between);
+        break;
+      }
+    }
+  }
+  return best;
+};
+
+/** Lengths (steps) of the straight segments of a route (cell list) between its turns, start first. */
+export const routeSegments = (route: readonly number[]): number[] => {
+  const out: number[] = [];
+  let len = 0;
+  for (let i = 1; i < route.length; i++) {
+    const turned =
+      i >= 2 &&
+      (route[i - 1] ?? 0) - (route[i - 2] ?? 0) !==
+        (route[i] ?? 0) - (route[i - 1] ?? 0);
+    if (turned) {
+      out.push(len);
+      len = 0;
+    }
+    len++;
+  }
+  if (len > 0) out.push(len);
+  return out;
+};
+
+/** Longest run of equal consecutive items (0 for none). */
+export const longestRun = <T>(items: readonly T[]): number => {
+  let best = 0;
+  let run = 0;
+  items.forEach((v, i) => {
+    run = i > 0 && items[i - 1] === v ? run + 1 : 1;
+    best = Math.max(best, run);
+  });
+  return best;
 };
 
 /** Open cells in a straight line from (x, y) towards `d` before the first wall. */
@@ -288,21 +432,45 @@ export const measureMaze = (m: QualityMaze): MazeMetrics => {
     if (b - a !== c - b) pathTurns++;
   }
 
+  const openings = (mask: number): number =>
+    DIRS.filter((d) => (mask & (1 << d)) !== 0).length;
   let deadEnds = 0;
-  for (const mask of m.open) {
-    let k = 0;
-    for (const d of DIRS) if ((mask & (1 << d)) !== 0) k++;
-    if (k === 1) deadEnds++;
-  }
+  for (const mask of m.open) if (openings(mask) === 1) deadEnds++;
+  const routeJunctions = route.filter(
+    (c) => openings(m.open[c] ?? 0) >= 3
+  ).length;
 
   const trapCells = m.traps.map((t) => idxOf(size, t.x, t.y));
   // A trap is "on the path" when it lies on some shortest route; its index is its distance from start.
+  const onPath = (c: number): boolean =>
+    total >= 0 && (fromStart[c] ?? -1) + (fromExit[c] ?? -1) === total;
   const pathTrapIndices = trapCells
-    .filter(
-      (c) => total >= 0 && (fromStart[c] ?? -1) + (fromExit[c] ?? -1) === total
-    )
+    .filter(onPath)
     .map((c) => fromStart[c] ?? 0)
     .sort((a, b) => a - b);
+  const trapApproaches = trapCells.map((c) => trapApproach(m, fromStart, c));
+  let minPathTrapApproach = Infinity;
+  let minOffPathTrapApproach = Infinity;
+  trapCells.forEach((c, i) => {
+    const a = trapApproaches[i] ?? 0;
+    if (onPath(c)) minPathTrapApproach = Math.min(minPathTrapApproach, a);
+    else minOffPathTrapApproach = Math.min(minOffPathTrapApproach, a);
+  });
+  const trapSet = new Set(trapCells);
+  const minSameStraightCells = Math.min(
+    Infinity,
+    ...trapCells.map((c) => sameStraightGap(m, c, trapSet))
+  );
+  const pathLooks: TrapType[] = [];
+  if (m.traps.every((t) => t.looks !== undefined))
+    for (const t of [...m.traps]
+      .filter((t) => onPath(idxOf(size, t.x, t.y)))
+      .sort(
+        (a, b) =>
+          (fromStart[idxOf(size, a.x, a.y)] ?? 0) -
+          (fromStart[idxOf(size, b.x, b.y)] ?? 0)
+      ))
+      if (t.looks !== undefined) pathLooks.push(t.looks);
 
   let minTrapGap = Infinity;
   let maxTrapGap = 0;
@@ -344,6 +512,7 @@ export const measureMaze = (m: QualityMaze): MazeMetrics => {
     pathLength,
     pathTurns,
     deadEnds,
+    routeJunctions,
     trapCount: m.traps.length,
     trapsOnPath: pathTrapIndices.length,
     pathTrapIndices,
@@ -362,13 +531,22 @@ export const measureMaze = (m: QualityMaze): MazeMetrics => {
     firstTurnIndex: turnAt,
     firstTrapAfterTurn: firstTrapIndex < 0 ? -1 : firstTrapIndex - turnAt,
     openingTraps: trapCells.filter((c) => opening.has(c)).length,
+    trapApproaches,
+    minPathTrapApproach,
+    minOffPathTrapApproach,
+    minSameStraightCells,
+    routeSegments: routeSegments(route),
+    pathLooks,
+    maxSameLookRun: longestRun(pathLooks),
   };
 };
 
 /**
  * The quality gate. Hard rules (any failure => not ok): trap count/parity, straight corridor cells with a
  * straight approach on both sides, >= 70% on the shortest route, spacing, first-trap pacing, route length,
- * and a trap-free opening corridor (no trap before the route's first turn, the first one soon after it).
+ * a trap-free opening corridor (no trap before the route's first turn, the first one with a full approach
+ * soon after it), a >= 6-cell straight turn-free approach to every trap, >= 4 free cells between two
+ * traps on one straight, and look variety on the route (every look, never three alike in a row).
  * `penalty` also rewards 2-cell approaches and even spacing so the best candidate can be chosen.
  */
 export const scoreMaze = (
@@ -417,9 +595,28 @@ export const scoreMaze = (
   );
   hard(
     metrics.firstTrapIndex > metrics.firstTurnIndex &&
+      metrics.firstTrapAfterTurn >= limits.minTrapApproach &&
       metrics.firstTrapAfterTurn <= limits.maxFirstTrapAfterTurn,
-    `first trap at step ${metrics.firstTrapIndex} is not within ${limits.maxFirstTrapAfterTurn} steps after the first turn (step ${metrics.firstTurnIndex})`
+    `first trap at step ${metrics.firstTrapIndex} is not ${limits.minTrapApproach}-${limits.maxFirstTrapAfterTurn} steps after the first turn (step ${metrics.firstTurnIndex})`
   );
+  hard(
+    metrics.minPathTrapApproach >= limits.minTrapApproach,
+    `an on-path trap has only a ${metrics.minPathTrapApproach}-cell straight approach`
+  );
+  hard(
+    metrics.minOffPathTrapApproach >= limits.minTrapApproach,
+    `an off-path trap has only a ${metrics.minOffPathTrapApproach}-cell straight approach`
+  );
+  hard(
+    metrics.minSameStraightCells >= limits.minSameStraightCells,
+    `two traps on one straight with only ${metrics.minSameStraightCells} cells between them`
+  );
+  if (m.traps.every((t) => t.looks !== undefined))
+    hard(
+      new Set(metrics.pathLooks).size === 3 &&
+        metrics.maxSameLookRun <= limits.maxSameLookRun,
+      `on-path trap looks lack variety (${metrics.pathLooks.join(', ')})`
+    );
   hard(
     metrics.minTrapGap >= limits.minTrapGap,
     `on-route traps only ${metrics.minTrapGap} steps apart`
@@ -437,6 +634,14 @@ export const scoreMaze = (
     `trap within ${metrics.minStartDistance} steps of the entrance`
   );
 
+  hard(
+    metrics.deadEnds >= limits.minDeadEnds,
+    `only ${metrics.deadEnds} dead ends`
+  );
+  hard(
+    metrics.routeJunctions >= limits.minRouteJunctions,
+    `the route passes only ${metrics.routeJunctions} junctions`
+  );
   hard(
     metrics.startRun >= limits.minStartRun,
     `opening corridor only ${metrics.startRun} cells long`

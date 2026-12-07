@@ -19,8 +19,11 @@ export const ACTION_WINDOW = 0.8;
 export const MIN_TRAPS = 8;
 export const MAX_TRAPS = 10;
 
-/** Bubbles are readable from this many cells away. */
-export const BUBBLE_RANGE = 4;
+/**
+ * Bubbles are readable from this many cells away: beyond the 6+ cell straight approach every trap gets,
+ * so the claim is up as soon as the trap comes into view and can be weighed while running.
+ */
+export const BUBBLE_RANGE = 8;
 
 export const correctAction = (t: TrapType): Exclude<Action, 'none'> =>
   t === 'thorns' ? 'roll' : 'jump';
