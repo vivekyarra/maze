@@ -72,8 +72,13 @@ export type Runner = {
    * NOTE: `visual`, `takeSnap`, `action` and `nextTrapAhead` return shared scratch objects that the
    * next call overwrites (they are polled every frame: no garbage). Read them at once, never keep them.
    */
-  /** Consume the accumulated snap offset (cell units) the renderer should smooth out. */
-  takeSnap: () => { x: number; y: number };
+  /**
+   * Consume the accumulated snap the renderer should smooth out: the jump in position (cell units)
+   * and in velocity (cells/s) that pivots and turn-rounds made since the last call. Adding both to
+   * an eased offset keeps the drawn Pebble continuous in place AND in speed (he carries his momentum
+   * through the turn) while the logic turns at once.
+   */
+  takeSnap: () => { x: number; y: number; vx: number; vy: number };
   speed: () => number;
   runFrac: () => number;
   action: () => { kind: ActionKind | 'none'; u: number };
@@ -98,7 +103,7 @@ const SUSPENSE = 0.15;
 const LATE_TURN = 0.16;
 const BUFFER = 1.3;
 /** A jump/roll pressed up to this many cells before a trap's near edge is buffered, not wasted. */
-export const ACTION_BUFFER = 2.2;
+export const ACTION_BUFFER = 3.0;
 
 const DXS = [0, 1, 0, -1];
 const DYS = [-1, 0, 1, 0];
@@ -142,7 +147,7 @@ export const createRunner = (
   let recoil = false;
   let lastRun = 0;
   let path: Cell[] = [];
-  const snap = { x: 0, y: 0 };
+  const snap = { x: 0, y: 0, vx: 0, vy: 0 };
 
   const open = (x: number, y: number, d: Dir): boolean => grid.open(x, y, d);
   const deadEnd = (x: number, y: number, d: Dir): boolean =>
@@ -159,7 +164,7 @@ export const createRunner = (
 
   type Vis = { x: number; y: number; tx: number; ty: number };
   const visOut: Vis = { x: 0, y: 0, tx: 0, ty: 0 };
-  const snapOut = { x: 0, y: 0 };
+  const snapOut = { x: 0, y: 0, vx: 0, vy: 0 };
   const actOut: { kind: ActionKind | 'none'; u: number } = { kind: 'none', u: 0 };
   const aheadOut = { id: 0, dist: 0 };
   const visualRaw = (out: Vis = { x: 0, y: 0, tx: 0, ty: 0 }): Vis => {
@@ -189,10 +194,17 @@ export const createRunner = (
     return out;
   };
 
-  const addSnap = (before: { x: number; y: number }): void => {
+  const addSnap = (before: Vis): void => {
+    // (`before` is its own object: the tangent of an arc is not unit length, hence the hypot)
+    const bl = Math.hypot(before.tx, before.ty) || 1;
+    const bvx = (before.tx / bl) * spd;
+    const bvy = (before.ty / bl) * spd;
     const after = visualRaw();
+    const al = Math.hypot(after.tx, after.ty) || 1;
     snap.x += before.x - after.x;
     snap.y += before.y - after.y;
+    snap.vx += bvx - (after.tx / al) * spd;
+    snap.vy += bvy - (after.ty / al) * spd;
   };
 
   const setModeInternal = (m: MoveMode): void => {
@@ -228,6 +240,8 @@ export const createRunner = (
     path = [{ x: cx, y: cy }];
     snap.x = 0;
     snap.y = 0;
+    snap.vx = 0;
+    snap.vy = 0;
   };
 
   const nextTrapAhead = (maxDist: number): { id: number; dist: number } | null => {
@@ -638,8 +652,12 @@ export const createRunner = (
     takeSnap: () => {
       snapOut.x = snap.x;
       snapOut.y = snap.y;
+      snapOut.vx = snap.vx;
+      snapOut.vy = snap.vy;
       snap.x = 0;
       snap.y = 0;
+      snap.vx = 0;
+      snap.vy = 0;
       return snapOut;
     },
     speed: () => spd,

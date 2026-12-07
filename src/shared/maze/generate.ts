@@ -637,7 +637,7 @@ const buildOnce = (
   limits: QualityLimits
 ): MazeLayout | null => {
   const share = limits.minOnPathShare;
-  // The on-route share of the largest trap count (7 of 10 on the daily grid: a serpentine of 7 trap
+  // The on-route share of the largest trap count (6 of 8 on the daily grid: a serpentine of 6 trap
   // lanes fills the 17x17 route budget); at least 3 so the route can show every look.
   const targetOn = Math.max(3, Math.ceil(limits.maxTraps * share));
   const plan = planRoute(size, rng, limits, targetOn);

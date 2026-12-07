@@ -18,7 +18,7 @@ That demo runs the real game server inside the page, so it plays exactly like th
 
 A trap's **look can be a lie**: a "fire" may really be thorns. Each trap shows a whisper bubble from a ghost. Trust it, or trust your eyes. You get 3 lives a day. After that, become a ghost: you see the true traps and get **one** whisper: pick any one trap and tell the next players the truth, or a lie.
 
-A clean run takes about 35 seconds at a sprint, about a minute at a walk (17×17 maze of long, straight lanes, 8–10 traps, every trap in sight 12+ cells ahead).
+A clean run takes about 30 seconds at a sprint, under a minute at a walk (17×17 maze of long, straight lanes, 6–8 traps with 6 on the route, every trap in sight 12+ cells ahead, and a forgiving jump/roll window).
 
 ## How it works
 

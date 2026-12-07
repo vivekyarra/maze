@@ -127,13 +127,13 @@ const NS = (1 << 0) | (1 << 2);
 const EW = (1 << 1) | (1 << 3);
 
 /**
- * Tuned for the daily GRID_SIZE (17x17) maze: a clean run of the route takes ~30-45 s at a run (4 cells/s)
- * and ~55-80 s at a walk (2.2 cells/s): a serpentine of long lanes where every trap is seen 12+ cells
+ * Tuned for the daily GRID_SIZE (17x17) maze: a clean run of the route takes ~24-34 s at a run (4 cells/s)
+ * and ~45-60 s at a walk (2.2 cells/s): a serpentine of long lanes where every trap is seen 12+ cells
  * (3 s at a run) ahead, plus side branches, dead ends and decoy lanes around it.
  */
 const DAILY = {
-  minPathLength: 140,
-  maxPathLength: 172,
+  minPathLength: 96,
+  maxPathLength: 156,
   // Opening corridor (3-5 cells) + the first turn + a full 12-cell approach (+1).
   minFirstTrapIndex: 15,
   maxFirstTrapIndex: 18,
