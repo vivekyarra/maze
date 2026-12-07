@@ -113,4 +113,28 @@ describe('runner', () => {
     assert.equal(turned, '');
     assert.equal(r.dir(), 0);
   });
+
+  it('a turn-back stroke folds in the left/right the same stroke already made', () => {
+    // a T: the corridor north from (1,2) meets an east-west corridor at (1,1)
+    const size = 3;
+    const open = new Array<number>(size * size).fill(0);
+    const link = (x: number, y: number, d: 0 | 1 | 2 | 3): void => {
+      const DX = [0, 1, 0, -1][d] ?? 0;
+      const DY = [-1, 0, 1, 0][d] ?? 0;
+      open[y * size + x] = (open[y * size + x] ?? 0) | (1 << d);
+      open[(y + DY) * size + x + DX] = (open[(y + DY) * size + x + DX] ?? 0) | (1 << ((d + 2) % 4));
+    };
+    link(1, 2, 0);
+    link(1, 1, 1);
+    link(1, 1, 3);
+    const r = createRunner(createGrid(size, open), [], { x: 2, y: 0 }, events([]));
+    r.reset({ x: 1, y: 1 }, 0); // standing at the junction, facing north (a wall)
+    r.swipeTurn('left'); // standing: pivots west at once
+    assert.equal(r.dir(), 3);
+    r.turnBack(0); // the same stroke went long: face opposite of north
+    assert.equal(r.dir(), 2);
+    r.setMode('walk');
+    run(r, 0.6);
+    assert.ok(r.visual().y > 1, 'walks back south');
+  });
 });

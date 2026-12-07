@@ -26,7 +26,6 @@ export type Hud = {
 
 type HudOpts = {
   onMode: (mode: MoveMode) => void;
-  onTurnBack: () => void;
   onPause: () => void;
   onGesture: () => void;
   onToggleSound: () => boolean;
@@ -88,33 +87,6 @@ export const createHud = (opts: HudOpts): Hud => {
   const walkBtn = mk('walk', 'Walk');
   const controls = h('div', { class: 'move-controls' }, [runBtn, walkBtn]);
   shield(controls);
-  // Turn back, any time (bottom-left: the other thumb on a phone).
-  const backBtn = h('button', { class: 'glass move-btn back-btn', attrs: { type: 'button', 'aria-label': 'Turn back' } }, [ico('uturn')]);
-  let backViaPointer = false;
-  const back = (): void => {
-    opts.onGesture();
-    opts.onTurnBack();
-    backBtn.classList.remove('tap');
-    void backBtn.offsetWidth;
-    backBtn.classList.add('tap');
-  };
-  backBtn.addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    if (e.button !== 0) return;
-    backViaPointer = true;
-    back();
-  });
-  backBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (backViaPointer) {
-      backViaPointer = false;
-      return;
-    }
-    back(); // keyboard activation
-  });
-  backBtn.addEventListener('contextmenu', (e) => e.preventDefault());
-  const backDock = h('div', { class: 'back-dock' }, [backBtn]);
-  shield(backDock);
 
   const hint = h('div', { class: 'hint' });
   let hintKind: HintKind = null;
@@ -123,7 +95,7 @@ export const createHud = (opts: HudOpts): Hud => {
   const top = h('div', { class: 'hud-top' }, [hearts, timer, h('div', { class: 'hud-tools' }, [sound, pause])]);
   shield(top);
   const flash = h('div', { class: 'hit-flash', attrs: { 'aria-hidden': 'true' } });
-  const el = h('div', { class: 'hud' }, [flash, top, hint, controls, backDock]);
+  const el = h('div', { class: 'hud' }, [flash, top, hint, controls]);
 
   // ---------- timer ----------
   let t0 = 0;

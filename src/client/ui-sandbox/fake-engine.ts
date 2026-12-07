@@ -236,7 +236,6 @@ export const createFakeEngine: CreateEngine = (container, cb) => {
       cb.onMoveModeChange(m, false);
       if (m !== 'stop') cb.onHint(null);
     },
-    turnBack: () => undefined,
     getMoveMode: () => mode,
     setPaused: () => undefined,
     setInputEnabled: (e) => {

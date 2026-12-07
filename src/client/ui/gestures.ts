@@ -27,7 +27,7 @@ const pics = (...names: IconName[]): HTMLElement => h('span', { class: 'g-pics' 
 
 const LABEL: Record<GestureKind, [touch: string, desk: string]> = {
   move: ['Hold to walk', 'Hold W or up arrow to walk'],
-  turn: ['Swipe left or right to turn', 'A and D to turn'],
+  turn: ['Swipe left or right to turn, swipe out and back to turn round', 'A and D to turn, Q to turn round'],
   jump: ['Swipe up to jump over fire and holes', 'Space to jump over fire and holes'],
   roll: ['Swipe down to roll under thorns', 'S to roll under thorns'],
 };
@@ -40,8 +40,8 @@ export const gestureEl = (kind: GestureKind, desk = finePointer()): HTMLElement 
       break;
     case 'turn':
       kids = desk
-        ? [ico('left', 'g-side'), key('A'), key('D'), ico('right', 'g-side')]
-        : [ico('left', 'g-side'), hand('swipe-x'), ico('right', 'g-side')];
+        ? [ico('left', 'g-side'), key('A'), key('D'), ico('right', 'g-side'), h('span', { class: 'g-gap' }), key('Q'), to(), ico('uturn', 'g-side')]
+        : [ico('left', 'g-side'), hand('swipe-x'), ico('right', 'g-side'), h('span', { class: 'g-gap' }), hand('swipe-u'), to(), ico('uturn', 'g-side')];
       break;
     case 'jump':
       kids = desk ? [key('', { wide: true }), to(), pics('fire', 'hole')] : [hand('swipe-up'), to(), pics('fire', 'hole')];

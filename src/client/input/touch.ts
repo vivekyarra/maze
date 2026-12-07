@@ -2,8 +2,10 @@
 // A pointer is either a SWIPE (>= 40 px within 350 ms, dominant axis wins) or a
 // HOLD (stationary > 150 ms, or still down after 350 ms without swiping) — never both.
 // One finger can hold-to-walk while another swipes.
+// TURN BACK: a U-turn stroke, a left/right swipe that hooks back the way it came within
+// BACK_MAX_MS, adds a 'back' after its 'left'/'right'.
 
-export type SwipeDir = 'left' | 'right' | 'up' | 'down';
+export type SwipeDir = 'left' | 'right' | 'up' | 'down' | 'back';
 
 export type PointerHandlers = {
   onSwipe: (dir: SwipeDir) => void;
@@ -21,6 +23,18 @@ export const SWIPE_MIN_PX = 40;
 export const SWIPE_MAX_MS = 350;
 export const HOLD_MS = 150;
 const STILL_PX = 12;
+export const BACK_MAX_MS = 700;
+/** A U-turn stroke: out at least BACK_HOOK_OUT_PX, then back by at least BACK_HOOK_BACK of that. */
+export const BACK_HOOK_OUT_PX = 60;
+export const BACK_HOOK_BACK = 0.6;
+
+/**
+ * Does a horizontal swipe stroke ask to turn back (a U-turn)? `along` = signed travel along the
+ * swipe's own direction now, `peak` = the furthest it got. A long straight swipe is just a turn.
+ */
+export const isTurnBackStroke = (along: number, peak: number): boolean =>
+  peak >= BACK_HOOK_OUT_PX &&
+  peak - along >= Math.max(BACK_HOOK_OUT_PX * 0.8, peak * BACK_HOOK_BACK);
 
 type Track = {
   id: number;
@@ -32,10 +46,17 @@ type Track = {
   state: 'pending' | 'hold' | 'swiped';
   /** This track is one of the `holdCount` holds (a hold that began while input was off is not). */
   counted: boolean;
+  /** For a left/right swipe: +1 right, -1 left (0 otherwise), the furthest travel, and 'back' sent. */
+  side: number;
+  peak: number;
+  back: boolean;
   timer: number;
 };
 
-export const createPointerInput = (el: HTMLElement, h: PointerHandlers): PointerInput => {
+export const createPointerInput = (
+  el: HTMLElement,
+  h: PointerHandlers
+): PointerInput => {
   const tracks = new Map<number, Track>();
   let enabled = true;
   let holdCount = 0;
@@ -57,7 +78,11 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
   const checkSwipe = (t: Track, now: number): boolean => {
     // A janky frame can hand us a flick's moves only after the hold timer already fired on stale
     // coordinates: a "hold" that still travelled a swipe's distance within the swipe time IS a swipe.
-    if (t.state === 'hold' && now - t.t0 <= SWIPE_MAX_MS && Math.hypot(t.x - t.x0, t.y - t.y0) >= SWIPE_MIN_PX) {
+    if (
+      t.state === 'hold' &&
+      now - t.t0 <= SWIPE_MAX_MS &&
+      Math.hypot(t.x - t.x0, t.y - t.y0) >= SWIPE_MIN_PX
+    ) {
       t.state = 'pending';
       if (t.counted) {
         t.counted = false;
@@ -75,8 +100,27 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
     let dir: SwipeDir;
     if (Math.abs(dx) >= Math.abs(dy)) dir = dx > 0 ? 'right' : 'left';
     else dir = dy > 0 ? 'down' : 'up';
+    t.side = dir === 'right' ? 1 : dir === 'left' ? -1 : 0;
+    t.peak = t.side * dx;
     if (enabled) h.onSwipe(dir);
+    checkBack(t, now);
     return true;
+  };
+
+  /** After a left/right swipe: keep watching the same stroke for a U-turn hook. */
+  const checkBack = (t: Track, now: number): void => {
+    if (
+      t.state !== 'swiped' ||
+      t.side === 0 ||
+      t.back ||
+      now - t.t0 > BACK_MAX_MS
+    )
+      return;
+    const along = t.side * (t.x - t.x0);
+    t.peak = Math.max(t.peak, along);
+    if (!isTurnBackStroke(along, t.peak)) return;
+    t.back = true;
+    if (enabled) h.onSwipe('back');
   };
 
   const onDown = (e: PointerEvent): void => {
@@ -98,6 +142,9 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
       y: e.clientY,
       state: 'pending',
       counted: false,
+      side: 0,
+      peak: 0,
+      back: false,
       timer: 0,
     };
     const tick = (): void => {
@@ -121,7 +168,7 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
     e.preventDefault();
     t.x = e.clientX;
     t.y = e.clientY;
-    checkSwipe(t, e.timeStamp);
+    if (!checkSwipe(t, e.timeStamp)) checkBack(t, e.timeStamp);
   };
 
   const end = (e: PointerEvent): void => {
@@ -129,10 +176,12 @@ export const createPointerInput = (el: HTMLElement, h: PointerHandlers): Pointer
     if (!t) return;
     t.x = e.clientX;
     t.y = e.clientY;
-    if (e.type === 'pointerup') checkSwipe(t, e.timeStamp);
+    if (e.type === 'pointerup' && !checkSwipe(t, e.timeStamp))
+      checkBack(t, e.timeStamp);
     window.clearTimeout(t.timer);
     tracks.delete(e.pointerId);
-    if (t.state === 'hold' && t.counted) setHoldCount(Math.max(0, holdCount - 1));
+    if (t.state === 'hold' && t.counted)
+      setHoldCount(Math.max(0, holdCount - 1));
   };
 
   const prevent = (e: Event): void => e.preventDefault();

@@ -57,8 +57,12 @@ export type Runner = {
   setHold: (holding: boolean, run: boolean) => void;
   isHolding: () => boolean;
   swipeTurn: (side: 'left' | 'right') => void;
-  /** Turn round on the spot, anywhere (mid-corridor too); refused only while crossing a trap or mid-corner. */
-  turnBack: () => void;
+  /**
+   * Turn round on the spot, anywhere (mid-corridor too); refused only while crossing a trap.
+   * `from` = the heading when the gesture began: a left/right turn the same stroke already made is
+   * folded in (the result always faces opposite(from)).
+   */
+  turnBack: (from?: Dir) => void;
   doAction: (kind: ActionKind) => void;
   resolveTrap: (trapId: number, r: { survived: boolean; trueType: TrapType }) => void;
   failTrap: (trapId: number) => void;
@@ -401,17 +405,28 @@ export const createRunner = (
     ev.nope();
   };
 
-  const turnBack = (): void => {
-    // Not while a trap is being crossed (its cell, or an armed jump/roll about to land on it), nor in
-    // the middle of a corner arc: those last a fraction of a second.
-    if (dead || escaped || frozen || holdAtCenter || trap || (act && act.armed !== null) || (lock && lock.x === cx && lock.y === cy && t < 0)) {
+  const turnBack = (from?: Dir): void => {
+    // Not while a trap is being crossed (its cell, or an armed jump/roll about to land on it).
+    if (dead || escaped || frozen || holdAtCenter || trap || (act && act.armed !== null)) {
       ev.nope();
       return;
     }
-    // Same position, opposite heading: x = c + d * t is unchanged when both d and t flip.
+    const target = opposite(from ?? dir);
+    if (dir === target && lock === null && (pending === null || pending.to === dir)) {
+      // already turned round by the same stroke (a dead end does that itself)
+      pending = null;
+      return;
+    }
     const before = visualRaw();
-    dir = opposite(dir);
-    t = -t;
+    if (dir === opposite(target)) {
+      // Same position, opposite heading: x = c + d * t is unchanged when both d and t flip.
+      dir = target;
+      t = -t;
+    } else {
+      // The stroke's left/right already pivoted (or is mid-corner): finish facing back from here.
+      dir = target;
+      t = 0;
+    }
     lock = null;
     pending = null;
     queued = null;

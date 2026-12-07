@@ -125,7 +125,6 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
   };
   const hud = createHud({
     onMode: (m) => eng().setMoveMode(m),
-    onTurnBack: () => eng().turnBack(),
     onPause: () => openPause(),
     onGesture: () => synth.unlock(),
     onToggleSound: () => toggleSound(),
