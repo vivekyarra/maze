@@ -157,6 +157,8 @@ export type BubblesView = {
     reducedMotion: boolean,
     /** Screen pixels at the top covered by the HUD: bubbles slide down below this line. */
     topInset?: number,
+    /** Can the camera see into this maze cell? (three/sight.ts flood, via the maze) Default: yes. */
+    sees?: (x: number, y: number) => boolean,
   ) => number;
   setVisible: (on: boolean) => void;
   clear: () => void;
@@ -222,7 +224,12 @@ export const createBubbles = (): BubblesView => {
     grid: Grid,
     reducedMotion: boolean,
     topInset = 0,
+    sees?: (x: number, y: number) => boolean,
   ): number => {
+    // in sight = a straight line from Pebble to the trap through open doorways, and the camera (it
+    // can still be back round a corner) sees into the trap's cell: no bubble ever floats over a wall
+    const inSight = (e: Entry): boolean =>
+      grid.lineOfSight(mascot.x, mascot.z, e.pos.x, e.pos.z) && (!sees || sees(Math.round(e.pos.x / CELL), Math.round(e.pos.z / CELL)));
     let pops = 0;
     // one whisper at a time: only the nearest unresolved bubble in sight is shown, and none while
     // Pebble is at a trap whose verdict is flipping (bubbles in a row would pile on top of each other)
@@ -235,7 +242,7 @@ export const createBubbles = (): BubblesView => {
         if (d < 1.1) atVerdict = true;
         continue;
       }
-      if (d < nearestD && d <= BUBBLE_RANGE + 0.8 && grid.lineOfSight(mascot.x, mascot.z, e.pos.x, e.pos.z)) {
+      if (d < nearestD && d <= BUBBLE_RANGE + 0.8 && inSight(e)) {
         nearest = e;
         nearestD = d;
       }
@@ -244,7 +251,7 @@ export const createBubbles = (): BubblesView => {
       const dCells = Math.hypot(e.pos.x - mascot.x, e.pos.z - mascot.z) / CELL;
       const range = e.verdict ? BUBBLE_RANGE + 2 : BUBBLE_RANGE;
       let target = smoothstep(range + 0.8, range, dCells);
-      if (target > 0 && !grid.lineOfSight(mascot.x, mascot.z, e.pos.x, e.pos.z)) target = 0;
+      if (target > 0 && !inSight(e)) target = 0;
       if (!e.verdict && (e !== nearest || atVerdict)) target = 0;
       e.alpha += (target - e.alpha) * damp(8, dt);
       if (!e.popped && target > 0.5) {

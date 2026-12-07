@@ -4,11 +4,12 @@ import { Vector3 } from 'three';
 import type { Cell, Dir, RunnerMaze, Trap } from '../../shared/maze/types';
 import { opposite } from '../../shared/maze/types';
 import type { TrapType } from '../../shared/rules';
-import { RUN_SPEED } from '../../shared/rules';
+import { RUN_SPEED, WALK_SPEED } from '../../shared/rules';
 import { createBubbles } from '../three/bubbles';
-import { BACK, CAM_HEIGHT, createCameraRig, type FollowInput } from '../three/camera';
+import { BACK, CAM_HEIGHT, createCameraRig, overviewHeight, type FollowInput } from '../three/camera';
 import {
   CELL,
+  RUN_SIGHT_CELLS,
   WALL_H,
   clamp,
   damp,
@@ -82,6 +83,8 @@ export type EngineDebug = {
 };
 export const engineDebug = new WeakMap<Engine, EngineDebug>();
 
+/** The shadow frustum reaches this far behind Pebble (the camera sits 4 to 5 units back). */
+const SHADOW_BEHIND = 9;
 const DEATH_TOTAL = 1.5;
 const CELEBRATION = 2.9;
 const CELEBRATION_REDUCED = 1.6;
@@ -405,6 +408,13 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   const governor = createGovernor(initialTier(deviceHints()));
   let viewH = 1;
   let pixelRatio = 1;
+  // sight of the current quality tier (world units), and of the ghost overview of this maze
+  let fogNear = FOG_NEAR;
+  let fogFar = FOG_FAR;
+  let grassFar = FOG_FAR;
+  let shadowSpan = 0;
+  let ovFogNear = 120;
+  let ovFogFar = 200;
   /** Wide views get a longer lens: vertical field of view in degrees for an aspect ratio. */
   const fovFor = (aspect: number): number =>
     aspect <= 1 ? lerp(80, 73, clamp((aspect - 0.5) / 0.5, 0, 1)) : lerp(73, 67, clamp((aspect - 1) / 0.9, 0, 1));
@@ -429,6 +439,11 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const t = tierAt(governor.tier());
     kit.setQuality(t.post);
     kit.setShadowMapSize(t.shadowMap);
+    kit.setShadowSpan(t.shadowSpan);
+    shadowSpan = t.shadowSpan;
+    fogNear = t.fogNear;
+    fogFar = t.fogFar;
+    grassFar = t.grassFar;
     maze3d?.setDetail(t.grass, t.wallDetail, t.grassBlades);
     traps?.setDetail(t.particles);
     particleK = t.particles;
@@ -531,6 +546,12 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     maze = m;
     grid = createGrid(m.size, m.open);
     maze3d = buildMaze3D(m, grid);
+    // the ghost overview hangs higher over a bigger maze: haze and far plane stay clear of it
+    // (the narrowest view the UI is ever given: a tall phone)
+    const reach = overviewHeight(m.size, 0.3, 80) * 1.1;
+    ovFogNear = Math.max(120, reach * 1.25);
+    ovFogFar = ovFogNear + 80;
+    kit.setViewDistance(reach * 1.5);
     scene.add(maze3d.group);
     traps = createTraps(m.traps, grid, additive);
     scene.add(traps.group);
@@ -605,6 +626,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     fi.trailYaw = Number.isNaN(ty) ? undefined : ty;
     fi.moving = !!runner && running && !ghost && runner.speed() > 0.3;
     fi.heading = runner ? yawOfDir(runner.dir()) : yawS;
+    fi.sight = sightAhead();
     fi.side = 0;
     fi.noClip = false;
     fi.lift = 0;
@@ -612,6 +634,28 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     fi.back = undefined;
     fi.lookAhead = undefined;
     return fi;
+  };
+
+  /**
+   * 0..1: Pebble is running down a long straight (so many open cells ahead of him on his heading).
+   * The camera then looks further down the corridor; it lets go well before the next corner.
+   */
+  const sightAhead = (): number => {
+    if (!runner || !grid || !running || ghost || death || escape) return 0;
+    const spd = runner.speed();
+    if (spd < WALK_SPEED * 0.6) return 0;
+    const d = runner.dir();
+    const c = runner.cell();
+    let x = c.x;
+    let y = c.y;
+    let free = 0;
+    while (free < RUN_SIGHT_CELLS + 1 && grid.open(x, y, d)) {
+      x += dirX(d);
+      y += dirZ(d);
+      free++;
+    }
+    // (cells are counted from the one he is in: half a cell of slack either way)
+    return clamp((free - 3.5) / (RUN_SIGHT_CELLS - 3.5), 0, 1) * clamp((spd - WALK_SPEED * 0.6) / (RUN_SPEED - WALK_SPEED * 0.6), 0.45, 1);
   };
 
   const startRun = (bs: readonly import('../../shared/api').Bubble[]): void => {
@@ -1030,23 +1074,24 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       camera.lookAt(debugPose[3] ?? 0, debugPose[4] ?? 0, debugPose[5] ?? 0);
     }
     const ow = rig.overviewWeight();
-    const fogFar = lerp(FOG_FAR, 200, ow);
-    kit.setFogRange(lerp(FOG_NEAR, 120, ow), fogFar);
+    const hazeFar = lerp(fogFar, ovFogFar, ow);
+    kit.setFogRange(lerp(fogNear, ovFogNear, ow), hazeFar);
 
-    traps?.update(dt, simTime, camera, viewH);
+    traps?.update(dt, simTime, camera, viewH, hazeFar);
+    // (before the bubbles: they ask it which cells the camera can see into)
+    maze3d?.update(simTime, escape?.flare ?? 0, camera.position.x, camera.position.z, lerp(grassFar, ovFogFar, ow));
     if (grid) {
       topInsetS += (topInset - topInsetS) * damp(8, dtReal);
-      const pops = bubbles.update(dt, camera, viewH, mpos, grid, reduced, topInsetS);
+      const pops = bubbles.update(dt, camera, viewH, mpos, grid, reduced, topInsetS, maze3d?.sees);
       if (pops > 0) callbacks.onSfx('bubble');
     }
     additive.update(dt);
     soft.update(dt);
-    maze3d?.update(simTime, escape?.flare ?? 0, camera.position.x, camera.position.z, fogFar + 2);
 
     stepLights(simTime);
     // a standing Pebble (waiting mid-run, ghost at a trap) only breathes: his shadow can skip frames
     const still = pose.speed < 0.01 && pose.action === 'none' && !death && !escape && !glide && hero <= 0;
-    kit.followShadow(mpos.x, mpos.z, !still);
+    followShadow(!still);
 
     mapAcc += dtReal;
     if (mapAcc > 0.1) {
@@ -1068,8 +1113,20 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     minimap.draw(mapState);
   };
 
+  /**
+   * The sun shadow frustum sits where the camera is looking: it reaches a little behind Pebble and
+   * as far down the corridor as it can (straight over him in the top-down overview).
+   */
+  const camDir = new Vector3();
+  const followShadow = (casterMoved: boolean): void => {
+    camera.getWorldDirection(camDir);
+    // (the flat part of the view direction: the lead shrinks to nothing as the camera tips down)
+    const lead = Math.max(0, shadowSpan - SHADOW_BEHIND);
+    kit.followShadow(mpos.x + camDir.x * lead, mpos.z + camDir.z * lead, casterMoved);
+  };
+
   const renderOnce = (): void => {
-    kit.followShadow(mpos.x, mpos.z);
+    followShadow(true);
     kit.render();
   };
 

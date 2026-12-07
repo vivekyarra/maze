@@ -34,6 +34,12 @@ export type FollowInput = {
   moving?: boolean;
   /** Yaw of the heading he is turning to (the eased `yaw` is still on its way there). Default: yaw. */
   heading?: number;
+  /**
+   * 0..1: running down a long straight. The camera drops back and the lens tightens by the same
+   * factor (Pebble keeps his size on screen, the far end of the corridor comes closer) and it rides
+   * a little higher, so the floor far ahead (a pit, a fire) reads earlier.
+   */
+  sight?: number;
 };
 
 /**
@@ -69,6 +75,14 @@ export type CameraRig = {
 export const BACK = 4.0;
 export const CAM_HEIGHT = 2.0;
 const LOOK_AHEAD = 4.5;
+/** Long straight at a run: the view leads this much further down the corridor... */
+const SIGHT_LOOK = 3.5;
+/** ...the camera drops back by this fraction of its distance while the lens tightens to match... */
+const SIGHT_BACK = 0.3;
+const SIGHT_BACK_WIDE = 0.22;
+/** ...and it rides this much higher (tall / wide screens: the wide one already rides high). */
+const SIGHT_RAISE = 0.4;
+const SIGHT_RAISE_WIDE = 0.2;
 const LOOK_Y = 1.0;
 const DEG = Math.PI / 180;
 /** Downward tilt of the open-corridor follow shot. */
@@ -135,6 +149,13 @@ const CINE_IN = 0.55;
 /** Pebble's half-width, arms out. */
 const BODY_R = 0.45;
 
+/** Height of the top-down overview camera that frames a whole size x size maze (vertical lens `fov`, degrees). */
+export const overviewHeight = (size: number, aspect: number, fov: number): number => {
+  const half = (size * CELL) / 2 + 0.8;
+  const t = Math.tan((fov * Math.PI) / 360);
+  return Math.max(half / t, half / (t * Math.max(0.3, aspect))) + 3.4;
+};
+
 export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   let yaw = 0;
   let dist = BACK;
@@ -147,6 +168,7 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   let closeS = 0;
   let pushS = 0;
   let arcK = 0;
+  let sightS = 0;
   let passable: Passable | null = null;
   // the slab the camera looks through
   const ghost: GhostWall = { x: 0, z: 0, alongX: true, k: 0 };
@@ -242,7 +264,12 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     const follow = inp.trailYaw ?? inp.yaw;
     const scripted = inp.noClip || inp.cine === true;
     let yawTarget = (he > 0 ? inp.yaw : follow) + sideK + Math.PI * he;
-    const want = lerp(inp.back ?? BACK, HERO_BACK, he);
+    // long-straight shot: eased in and out slowly (it is a change of lens, it must never pump)
+    const sightT = scripted || he > 0 ? 0 : clamp(inp.sight ?? 0, 0, 1);
+    sightS = instant ? sightT : sightS + (sightT - sightS) * damp(sightT > sightS ? 3 : 2.6, dt);
+    const sightBack = 1 + lerp(SIGHT_BACK, SIGHT_BACK_WIDE, wide) * sightS;
+    const base = lerp(inp.back ?? BACK, HERO_BACK, he);
+    const want = base * sightBack;
     // ---- a wall right behind him (dead end, turned on the spot): look through it ----
     // The slab on that side of his cell dissolves and stops counting as a wall for the camera.
     let gWant = false;
@@ -320,7 +347,7 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     }
     const bx = Math.sin(yaw);
     const bz = Math.cos(yaw);
-    const ahead = inp.lookAhead ?? LOOK_AHEAD;
+    const ahead = inp.lookAhead ?? LOOK_AHEAD + SIGHT_LOOK * sightS;
     let maxD = inp.noClip ? want : clampDist(inp.x, inp.z, bx, bz, grid, want);
     if (gSel) {
       const thr = scripted ? maxD : clampDist(inp.x, inp.z, bx, bz, grid, want, CAM_CLEAR, true);
@@ -339,7 +366,8 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     else if (maxD < dist) dist = maxD; // a wall: never eased (the camera would be behind it for a few frames)
     // (coming down off the arc it is already at full distance in 3D: no need to dawdle)
     else dist += (maxD - dist) * damp(lerp(4.5, 8, arcK * smoothstep(ARC_FROM, ARC_FULL, dist)), dt);
-    const close = clamp((want - dist) / want, 0, 1);
+    // (measured against the usual distance: the long-straight drop-back never counts as being squeezed)
+    const close = clamp((base - dist) / base, 0, 1);
     // squeezed in close: widen the lens a little so Pebble does not balloon (eased, never in the hero shot)
     // (also when the place it is swinging round to is squeezed: it cranes up before it gets there)
     // On the move, or swinging round him, a squeezed camera arcs up and over instead (see ARC_DIST):
@@ -348,11 +376,15 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     const arcT = !scripted && he <= 0 && (inp.moving === true || swing) ? 1 : 0;
     // (at once when the swing starts; gently when he just walks off from the settled shot)
     arcK = instant ? arcT : arcK + (arcT - arcK) * damp(arcT > arcK ? (swing ? 16 : 4) : 2.5, dt);
-    const closeT = scripted ? 0 : (inp.trailYaw === undefined ? Math.max(close, 1 - there / want) : close) * (1 - he) * (1 - arcK);
+    const closeT = scripted ? 0 : (inp.trailYaw === undefined ? Math.max(close, 1 - Math.min(there, base) / base) : close) * (1 - he) * (1 - arcK);
     closeS = instant ? closeT : closeS + (closeT - closeS) * damp(closeT > closeS ? 16 : 4, dt);
     // (only when really squeezed: a little less room than usual, as at the start gate, changes nothing)
     const closeE = smoothstep(0.42, 0.85, closeS);
-    const fov = baseFov + lerp(CLOSE_FOV, CLOSE_FOV_WIDE, wide) * closeE;
+    // dropped back down a long straight: the lens tightens by exactly as much as the camera really is
+    // further away than usual, so Pebble stays the size he was (a wall behind him: nothing changes)
+    const tele = clamp(dist / Math.max(0.1, base), 1, sightBack);
+    const lens = tele > 1.0005 ? (2 * Math.atan(Math.tan((baseFov * DEG) / 2) / tele)) / DEG : baseFov;
+    const fov = lens + lerp(CLOSE_FOV, CLOSE_FOV_WIDE, wide) * closeE;
     if (Math.abs(camera.fov - fov) > 0.01) {
       camera.fov = fov;
       camera.updateProjectionMatrix();
@@ -443,6 +475,7 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
       lerp(CAM_HEIGHT, CAM_HEIGHT_WIDE, wide * (1 - closeS)) +
       hop +
       Math.max(wallK * 0.55, peekK * 0.6) * (1 - close) +
+      lerp(SIGHT_RAISE, SIGHT_RAISE_WIDE, wide) * sightS * (1 - close) +
       lerp(CLOSE_RAISE, CLOSE_RAISE_WIDE, wide) * closeE;
     // tilt wanted by the situation: a wall / a trap ahead tips the view down a little
     let pitch = PITCH_OPEN + Math.max(wallK * 9 * DEG, peekK * 9 * DEG);
@@ -545,9 +578,7 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     },
     overview: (size, aspect) => {
       const c = ((size - 1) * CELL) / 2;
-      const half = (size * CELL) / 2 + 0.8;
-      const t = Math.tan((baseFov * Math.PI) / 360);
-      const h = Math.max(half / t, half / (t * Math.max(0.3, aspect))) + 3.4;
+      const h = overviewHeight(size, aspect, baseFov);
       ovPos.set(c, h, c + h * 0.28);
       ovLook.set(c, 0, c);
       ovTarget = 1;

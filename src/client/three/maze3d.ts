@@ -49,9 +49,14 @@ export type Maze3D = {
   group: Group;
   /**
    * flare 0..1 brightens the exit arch (escape celebration). (camX, camZ) drives the grass level of
-   * detail; grass further than `far` (the fog end) is not drawn at all.
+   * detail; grass thins out towards `far` (the tier's grass draw distance) and is not drawn beyond it.
    */
   update: (time: number, flare: number, camX: number, camZ: number, far: number) => void;
+  /**
+   * Could the camera see into cell (x, y) at the last update()? (Portal flood through the doorways,
+   * see three/sight.ts; conservative: true when in doubt, and always from above the walls.)
+   */
+  sees: (x: number, y: number) => boolean;
   /**
    * Adaptive quality: fraction of grass clumps drawn (0..1), detail (0 | 1: wall weathering noise
    * taps and canopy mesh density) and blades per clump (default: the tier with this grass fraction).
@@ -228,6 +233,12 @@ const addWind = (
   };
   m.customProgramCacheKey = () => key;
 };
+
+/** Grass level of detail: full density up to NEAR, 40% of the clumps from FAR on (world units from the camera). */
+const GRASS_LOD_NEAR = 8;
+const GRASS_LOD_FAR = 28;
+/** From above the walls (the ghost overview) every block is in view: grass for at most this many cells' worth is drawn. */
+const GRASS_OVERVIEW_CELLS = 121;
 
 /** Length of a wall slab (it runs a little way into the posts at its ends). */
 const SEG_L = CELL - WALL_T + 0.02;
@@ -620,6 +631,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
     }
   }
   let grassDensity = 1;
+  let occluding = false;
   // Grass blocks hidden behind walls are not drawn at all (a corridor sees a few cells; the walls
   // are taller than the camera). Sight passes open doorways and the slab being dissolved.
   const seen = new Uint8Array(n * n);
@@ -736,7 +748,9 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
   const canopies: { x: number; y: number; z: number; s: number; side: number }[] = [];
   const span = n * CELL;
   const c0 = -CELL / 2;
-  for (let i = 0; i < 34; i++) {
+  // (as many per unit of outer wall as the 11 x 11 maze these were tuned on: the ring never thins out)
+  const canopyCount = Math.round((34 * n) / 11);
+  for (let i = 0; i < canopyCount; i++) {
     const sideK = Math.floor(rnd() * 4);
     const t = rnd() * (span + 6) - 3;
     const out = 2.5 + rnd() * 5;
@@ -911,6 +925,10 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
     // a camera above the wall tops (the ghost overview) sees over everything
     const cam = viewCam as Camera | null;
     const occlude = cam !== null && cam.position.y < WALL_H - 0.05 && visibleCells(sightGrid, camX, camZ, seeThrough, seen);
+    occluding = occlude;
+    // the blades thin out over the last stretch before the draw distance: no block ever pops in
+    const thinFrom = Math.min(GRASS_LOD_FAR, far * 0.62);
+    const above = cam !== null && cam.position.y >= WALL_H ? Math.min(1, GRASS_OVERVIEW_CELLS / (n * n)) : 1;
     for (let i = 0; i < grassChunks.length; i++) {
       const c = grassChunks[i];
       if (!c) continue;
@@ -919,9 +937,10 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
       const show = d < far && (!occlude || c.cells.some((k) => seen[k] === 1));
       c.mesh.visible = show;
       if (!show) continue;
-      const t = Math.min(1, Math.max(0, (d - 8) / 20));
-      const lod = 1 - 0.6 * t * t * (3 - 2 * t);
-      c.mesh.count = Math.max(1, Math.min(c.total, Math.ceil(c.total * grassDensity * lod)));
+      const t = Math.min(1, Math.max(0, (d - GRASS_LOD_NEAR) / (GRASS_LOD_FAR - GRASS_LOD_NEAR)));
+      const u = Math.min(1, Math.max(0, (d - thinFrom) / Math.max(1, far - thinFrom)));
+      const lod = (1 - 0.6 * t * t * (3 - 2 * t)) * (1 - 0.8 * u * u * (3 - 2 * u));
+      c.mesh.count = Math.max(1, Math.min(c.total, Math.ceil(c.total * grassDensity * lod * above)));
     }
     const p = 0.85 + Math.sin(time * 2.2) * 0.15;
     haloMat.opacity = Math.min(1, p + flare);
@@ -967,5 +986,7 @@ export const buildMaze3D = (maze: RunnerMaze, grid: Grid): Maze3D => {
     ghost.value.set(x, z, alongX ? 1 : 0, k);
   };
 
-  return { group, update, setDetail, exitWorld, ghostWall, dispose };
+  const sees = (x: number, y: number): boolean => !occluding || !grid.inside(x, y) || seen[y * n + x] === 1;
+
+  return { group, update, sees, setDetail, exitWorld, ghostWall, dispose };
 };
