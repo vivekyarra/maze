@@ -1016,14 +1016,15 @@ body {
   rotate: -16deg;
 }
 
-/* pictogram story of the death */
+/* pictogram story of the death: [who + follow + message] over [claim -> truth] */
 .story {
   order: 2;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 8px 14px;
+  gap: 8px;
+  padding: 10px 14px 12px;
   border-radius: 24px;
   background: var(--cream);
   border: var(--bw) solid var(--ink);
@@ -1031,13 +1032,52 @@ body {
   max-width: 100%;
   animation: pop-in 0.45s var(--spring) 0.35s both;
 }
-.story .who.col {
-  max-width: 96px;
-  font-size: 13px;
+.story.bare {
+  padding: 10px 18px 12px;
 }
-.story .who .av {
-  --a: 46px;
-  margin-top: 14px;
+.story-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding-top: 8px;
+}
+.story-what {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+/* the whisperer's name is a link to their profile: a white pill, underlined name */
+.result .who-link {
+  flex: 0 1 auto;
+  min-height: 48px;
+  padding: 3px 14px 3px 5px;
+  gap: 8px;
+  border-radius: 999px;
+  background: #fff;
+  border: 2.5px solid var(--ink);
+  box-shadow: 0 3px 0 var(--ink);
+  font-size: 16px;
+}
+.result .who-link .av {
+  --a: 38px;
+}
+.result .who-link .nm {
+  text-decoration: underline;
+  text-decoration-color: var(--pop-deep);
+  text-decoration-thickness: 2.5px;
+  text-underline-offset: 3px;
+}
+.result .who-link.lied {
+  background: var(--con-soft);
+}
+.story-act {
+  --s: 48px;
+}
+.story-act > .i {
+  width: 62%;
+  height: 62%;
 }
 .say {
   position: relative;
@@ -1136,6 +1176,7 @@ body {
 
 /* the tray */
 .res-tray {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -1143,79 +1184,105 @@ body {
   padding: 10px 10px 14px;
   animation: sheet-up 0.5s var(--spring) 0.2s both;
 }
-.whispers {
-  list-style: none;
-  margin: 0 -10px;
-  padding: 0 10px 2px;
+/* escape: the ghosts of this run (lead name + follow + message, then smaller name pills) */
+.run-ghosts {
   display: flex;
-  gap: 2px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  scroll-snap-type: x proximity;
-  justify-content: safe center;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
 }
-.whispers::-webkit-scrollbar {
+.run-ghosts.none,
+.daily.none {
   display: none;
 }
-.whispers.none {
-  display: none;
-}
-.wh {
-  flex: none;
-  width: 80px;
-  scroll-snap-align: center;
+.ghosts-lead {
   display: flex;
+  align-items: center;
   justify-content: center;
-  animation: pop-in 0.4s var(--spring) both;
+  gap: 8px;
+  max-width: 100%;
 }
-.wh:nth-child(2) {
-  animation-delay: 0.06s;
+.ghosts-more {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px 8px;
+  max-width: 100%;
 }
-.wh:nth-child(3) {
-  animation-delay: 0.12s;
+.result .who-link.sm {
+  min-height: 44px;
+  padding: 2px 12px 2px 4px;
+  gap: 6px;
+  font-size: 14px;
 }
-.wh:nth-child(4) {
-  animation-delay: 0.18s;
+.result .who-link.sm .av {
+  --a: 32px;
 }
-.wh:nth-child(n + 5) {
-  animation-delay: 0.24s;
+/* escape: today's titles (crown = saviour, horns = con artist) with their counts */
+.daily {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 12px;
+  padding: 10px 0 2px;
+  border-top: 2.5px dashed var(--cream-2);
 }
-.wh .who {
+.ttl {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ttl-medal {
   position: relative;
-  width: 100%;
-  font-size: 12px;
-}
-.wh .av {
-  --a: 44px;
-  margin-top: 16px;
-}
-.wh.saved .av > svg:first-child {
-  filter: drop-shadow(0 0 0 var(--gold)) drop-shadow(0 0 5px var(--gold));
-}
-.wh.conned .av > svg:first-child {
-  filter: drop-shadow(0 0 5px var(--con));
-}
-.wh.neutral {
-  opacity: 0.72;
-}
-.wh-claim {
-  /* sits on the avatar's lower edge (16px margin + 44px avatar), never over the username below */
-  position: absolute;
-  top: 32px;
-  left: calc(50% + 12px);
-  width: 28px;
-  height: 28px;
-  padding: 3px;
+  flex: none;
+  width: 46px;
+  height: 46px;
+  padding: 7px;
   border-radius: 50%;
-  background: #fff;
+  background: radial-gradient(circle at 35% 30%, #ffe88a, var(--gold) 55%, var(--gold-deep));
   border: 2.5px solid var(--ink);
+  box-shadow: 0 3px 0 var(--ink);
 }
-.wh-claim .i {
+.ttl.con .ttl-medal {
+  background: radial-gradient(circle at 35% 30%, #f3ebff, var(--con-soft) 55%, #b99ae6);
+}
+.ttl-medal > .i {
   width: 100%;
   height: 100%;
 }
-.res-titles .medal .who {
+.ttl-n {
+  position: absolute;
+  right: -10px;
+  bottom: -6px;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #fff;
   font-size: 14px;
+  line-height: 22px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.ttl .who-link {
+  min-width: 0;
+}
+/* Post on Reddit: a wide orange-ringed pill, the strongest secondary action */
+.res-actions .post {
+  width: 80px;
+  border-radius: 999px;
+  box-shadow: var(--drop), inset 0 0 0 3px var(--pop), inset 0 5px 0 rgba(255, 255, 255, 0.5);
+}
+.res-actions .post > .i {
+  width: 44px;
+  height: 44px;
+}
+.res-actions .post.ok {
+  box-shadow: var(--drop), inset 0 2px 0 rgba(255, 255, 255, 0.5);
 }
 .res-actions {
   display: flex;
@@ -1228,6 +1295,36 @@ body {
 .primary-cta .go {
   width: 28px;
   height: 28px;
+}
+.pb.gold {
+  --bg: var(--gold-deep);
+  --bg2: #ffe07a;
+}
+.rb-n {
+  position: absolute;
+  right: -6px;
+  top: -6px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--heart);
+  border: 2.5px solid var(--ink);
+  color: #fff;
+  font-size: 13px;
+  line-height: 19px;
+  text-align: center;
+}
+/* join r/: a small secondary button in the escape tray's top-left corner */
+.res-tray > .join {
+  position: absolute;
+  left: 12px;
+  top: -24px;
+  z-index: 1;
+}
+/* nothing above the actions (nobody whispered, no titles yet): keep them clear of the corner button */
+.res-tray:has(> .join):not(:has(> .run-ghosts:not(.none))):not(:has(> .daily:not(.none))) > .res-actions {
+  margin-top: 22px;
 }
 .join {
   font-size: 22px;
@@ -1605,13 +1702,6 @@ body {
 }
 
 /* ================= Ghost mode ================= */
-body.ghosting .stage::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(ellipse at center, transparent 50%, rgba(63, 140, 196, 0.4) 100%);
-}
 .ghost-hud {
   position: absolute;
   inset: 0;
@@ -1665,104 +1755,43 @@ body.ghosting .stage::after {
   transform: scale(1.45);
   animation: throb 1s ease-in-out infinite;
 }
+/* The whisper box: small, at the side, so the live trap stays in full view. Portrait: a strip in the
+   lower right corner (the trap is framed above it). Landscape: a column docked to the right edge. */
 .ghost-panel {
   position: absolute;
-  left: max(8px, var(--safe-l));
   right: max(8px, var(--safe-r));
-  bottom: max(8px, var(--safe-b));
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px 12px;
-  background: var(--ghost-soft);
-  border-color: var(--ghost-ink);
-  box-shadow: 0 6px 0 var(--ghost-ink), 0 18px 40px rgba(0, 0, 0, 0.28);
+  bottom: max(10px, var(--safe-b));
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 10px 10px;
+  border-radius: 22px;
+  box-shadow: 0 5px 0 var(--ink), 0 12px 26px rgba(0, 0, 0, 0.24);
   animation: sheet-up 0.45s var(--spring) both;
 }
 .ghost-panel.leaving {
   animation: fade-out 0.18s both;
 }
-.ghost-pebble {
-  position: absolute;
-  left: 6px;
-  bottom: calc(100% - 22px);
-  width: clamp(84px, 25cqw, 120px);
-  animation: float 2.6s ease-in-out infinite;
-  pointer-events: none;
-}
-.xray {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding-left: clamp(60px, 18cqw, 90px);
-}
-.xr {
-  width: 60px;
-  height: 60px;
-  padding: 8px;
-  border-radius: 18px;
-  background: #fff;
-  border: var(--bw) solid var(--ghost-ink);
-}
-.xr .i {
-  width: 100%;
-  height: 100%;
-}
-.xr.looks {
-  background: repeating-linear-gradient(45deg, #fff 0 6px, #dcebf6 6px 12px);
-  opacity: 0.8;
-}
-.xr.looks .i {
-  filter: grayscale(0.65);
-}
-.xr.real {
-  width: 72px;
-  height: 72px;
-  background: #fff;
-  box-shadow: 0 0 0 4px var(--sun), 0 0 18px 4px rgba(255, 210, 63, 0.8);
-  animation: pop-in 0.4s var(--spring) 0.25s both;
-}
-.xr-eye {
-  position: relative;
-  width: 44px;
-  height: 44px;
-}
-.xr-eye .i {
-  width: 100%;
-  height: 100%;
-  animation: scan 1.6s ease-in-out infinite;
-}
-@keyframes scan {
-  0%,
-  100% {
-    transform: translateX(-3px);
-  }
-  50% {
-    transform: translateX(5px) scale(1.1);
-  }
-}
-.g-count {
-  background: #fff;
-  border-color: var(--ghost-ink);
-  box-shadow: 0 3px 0 var(--ghost-ink);
-}
-.claim-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.gb-title {
+  grid-column: 1 / -1;
+  font-size: 15px;
+  line-height: 1.2;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-align: center;
+  color: var(--ink-2);
+  white-space: nowrap;
 }
 .claim-grid {
-  flex: 1;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  display: flex;
+  gap: 6px;
 }
 .claim {
   position: relative;
-  aspect-ratio: 1 / 0.95;
-  width: min(100%, 118px);
-  justify-self: center;
+  flex: none;
+  width: 64px;
+  height: 61px;
   transition: transform 0.2s var(--spring);
   animation: pop-in 0.4s var(--spring) both;
 }
@@ -1782,7 +1811,7 @@ body.ghosting .stage::after {
   inset: 0;
   width: 100%;
   height: 100%;
-  filter: drop-shadow(0 4px 0 var(--ghost-ink));
+  filter: drop-shadow(0 3px 0 var(--ink));
 }
 .claim-pic {
   left: 27%;
@@ -1790,40 +1819,47 @@ body.ghosting .stage::after {
   width: 46%;
   height: 46%;
 }
-.ctag {
-  position: absolute;
-  right: -4px;
-  top: -8px;
-  width: 38px;
-  height: 38px;
-  padding: 4px;
-  border-radius: 50%;
-  border: 2.5px solid var(--ink);
-  background: var(--saint-soft);
-}
-.ctag .i {
-  position: static;
-  width: 100%;
-  height: 100%;
-}
-.ctag.lie {
-  background: var(--con-soft);
-}
-.ctag.fib {
-  background: #eee;
+.ghost-panel .skip {
+  --s: 44px;
+  box-shadow: 0 3px 0 var(--ink);
 }
 .ghost-panel.placed .claim,
 .ghost-panel.placed .skip {
   pointer-events: none;
   opacity: 0.35;
 }
+@container (min-aspect-ratio: 1/1) {
+  .ghost-panel {
+    right: max(16px, var(--safe-r));
+    bottom: auto;
+    top: 56%;
+    translate: 0 -50%;
+    grid-template-columns: auto;
+    justify-items: center;
+    gap: 8px;
+    padding: 10px 12px 12px;
+  }
+  .claim-grid {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .claim {
+    width: 76px;
+    height: 72px;
+  }
+}
+.g-count {
+  background: #fff;
+  border-color: var(--ghost-ink);
+  box-shadow: 0 3px 0 var(--ghost-ink);
+}
 .placed-pop {
   position: absolute;
   left: 50%;
   bottom: 30%;
-  width: 150px;
-  height: 150px;
-  margin-left: -75px;
+  width: 96px;
+  height: 96px;
+  margin-left: -48px;
   animation: fly-up 0.6s var(--ease-out) both;
   pointer-events: none;
 }
@@ -1844,8 +1880,8 @@ body.ghosting .stage::after {
 .pp-ok {
   right: -6px;
   top: -6px;
-  width: 52px;
-  height: 52px;
+  width: 38px;
+  height: 38px;
 }
 @keyframes fly-up {
   0% {
@@ -1920,10 +1956,6 @@ body.ghosting .stage::after {
   width: 100%;
   max-width: 640px;
   margin-inline: auto;
-}
-.ghost-panel {
-  left: max(8px, var(--safe-l), calc(50% - 290px));
-  right: max(8px, var(--safe-r), calc(50% - 290px));
 }
 .overlay-dialog {
   padding: max(16px, var(--safe-t)) max(16px, var(--safe-r)) max(16px, var(--safe-b)) max(16px, var(--safe-l));
@@ -2026,34 +2058,21 @@ body.ghosting .stage::after {
     scale: 0.86;
     margin: -4px 0;
   }
-  /* ghost: the whisper panel docks bottom-right, the trap stays visible on the left */
+  /* ghost: the whisper column shrinks to fit a phone held sideways */
   .ghost-panel {
-    left: auto;
-    right: max(10px, var(--safe-r));
-    width: min(52cqw, 400px);
-    gap: 8px;
-    padding: 10px;
+    top: 54%;
+    gap: 4px;
+    padding: 6px 10px 8px;
   }
-  .ghost-pebble {
-    width: 76px;
-    left: -30px;
-    bottom: calc(100% - 46px);
+  .gb-title {
+    font-size: 13px;
   }
-  .xray {
-    padding-left: 34px;
-  }
-  .xr {
-    width: 46px;
-    height: 46px;
-    padding: 6px;
-    border-radius: 14px;
-  }
-  .xr.real {
-    width: 54px;
-    height: 54px;
+  .claim-grid {
+    gap: 4px;
   }
   .claim {
-    width: min(100%, 92px);
+    width: 56px;
+    height: 53px;
   }
   .minimap {
     width: clamp(84px, 26cqh, 124px);
