@@ -57,6 +57,16 @@ const ICONS = {
   share:
     `<path d="M4.500 8.500a3.500 3.500 0 0 1 3.500-3.500h16a3.500 3.500 0 0 1 3.500 3.500v9.500a3.500 3.500 0 0 1-3.500 3.500h-8.500l-6.500 6v-6H8a3.500 3.500 0 0 1-3.500-3.500z" fill="#fff" ${S}/>` +
     `<circle cx="11" cy="13.300" r="1.700" fill="${K}"/><circle cx="16" cy="13.300" r="1.700" fill="${K}"/><circle cx="21" cy="13.300" r="1.700" fill="${K}"/>`,
+  // A comment bubble with an orange "up" arrow: post this card as a comment.
+  post:
+    `<path d="M4.500 8.500a3.500 3.500 0 0 1 3.500-3.500h16a3.500 3.500 0 0 1 3.500 3.500v9.500a3.500 3.500 0 0 1-3.500 3.500h-8.500l-6.500 6v-6H8a3.500 3.500 0 0 1-3.500-3.500z" fill="#fff" ${S}/>` +
+    ln('M16 17.500V9.500M12.200 13L16 9.200l3.800 3.800', '#F58A1F', 2.4),
+  // A person with a plus badge: follow this user.
+  follow:
+    `<circle cx="12.500" cy="10" r="5.300" fill="#fff" ${S}/><path d="M3 27.500a9.500 9.500 0 0 1 19 0z" fill="#fff" ${S}/>` +
+    `<circle cx="24" cy="20.500" r="6.300" fill="#F58A1F" ${S}/><path d="M24 17.300v6.400M20.800 20.500h6.400" stroke="#fff" stroke-width="2.600" stroke-linecap="round"/>`,
+  // An envelope: message this user.
+  mail: `<rect x="3.500" y="7.500" width="25" height="18" rx="3" fill="#fff" ${S}/><path d="M4.500 9.500l11.500 8.500 11.500-8.500" fill="none" ${S}/>`,
   bubble: `<path d="M4.500 8.500a3.500 3.500 0 0 1 3.500-3.500h16a3.500 3.500 0 0 1 3.500 3.500v9.500a3.500 3.500 0 0 1-3.500 3.500h-8.500l-6.500 6v-6H8a3.500 3.500 0 0 1-3.500-3.500z" fill="#FFF6E3" ${S}/>`,
   ghost:
     `<path d="M5.500 27.500V15a10.500 10.500 0 0 1 21 0v12.500l-3.500-2.800-3.500 2.800-3.500-2.800-3.500 2.800-3.500-2.800z" fill="#EAF6FF" ${S}/>` +

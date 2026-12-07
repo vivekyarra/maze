@@ -4,6 +4,7 @@ import {
   LIVES_PER_DAY,
   correctAction,
   survives,
+  TRAP_EMOJI,
   TRAP_TYPES,
   type Action,
   type TrapType,
@@ -12,6 +13,8 @@ import type { MazeFull, Trap } from '../../shared/maze/types';
 import { minPossibleMs } from '../../shared/maze/validate';
 import { GameError } from './errors';
 import { verdictFor } from './game';
+import { K } from './keys';
+import { parseStoredResult } from './parse';
 import {
   makeEnv,
   player,
@@ -822,9 +825,9 @@ describe('streaks and share', () => {
     });
     const texts: string[] = [];
     await env.game.share(maze, me, async (t) => void texts.push(t));
-    assert.match(
-      texts[0] ?? '',
-      /^🧱 Trust Me · Dec 9 — have not escaped yet · conned by u\/meera_k 😈$/
+    assert.equal(
+      texts[0],
+      `🧱 Trust Me · Dec 9 — ${TRAP_EMOJI[trap.real]} got me · ❤️❤️ left · conned by u/meera_k 😈`
     );
     await rejects(
       env.game.share(maze, me, async () => undefined),
@@ -849,5 +852,124 @@ describe('streaks and share', () => {
     );
     assert.ok(!last.text.includes('\n'));
     assert.ok(fin.finish.ms > 0);
+  });
+
+  /** Dies at `trap` (with `claim` whispered over it by `ghost`, if given) and returns the share text. */
+  const deathShare = async (
+    claimFor: ((t: Trap) => TrapType) | null,
+    ghost = 'meera_k'
+  ) => {
+    const env = makeEnv();
+    const maze = await env.game.mazes.ensureDailyMaze('2026-12-09');
+    const trap = maze.traps[0];
+    assert.ok(trap);
+    if (claimFor !== null)
+      await env.game.seedComment(maze, player(ghost), trap.id, claimFor(trap));
+    const me = player('me');
+    const { attemptId } = await start(env, maze, 'me');
+    await env.game.resolveTrap(attemptId, me, {
+      trapId: trap.id,
+      action: wrongAction(trap),
+    });
+    const texts: string[] = [];
+    await env.game.share(maze, me, async (t) => void texts.push(t));
+    return { env, maze, me, trap, text: texts[0] ?? '' };
+  };
+
+  it('a death by a liar mentions the con artist', async () => {
+    const { trap, text } = await deathShare((t) =>
+      correctAction(t.real) === 'jump' ? 'thorns' : 'fire'
+    );
+    assert.equal(
+      text,
+      `🧱 Trust Me · Dec 9 — ${TRAP_EMOJI[trap.real]} got me · ❤️❤️ left · conned by u/meera_k 😈`
+    );
+  });
+
+  it('a death ignoring the truth mentions who should have been trusted', async () => {
+    const { env, maze, me, trap, text } = await deathShare((t) => t.real);
+    assert.equal(
+      text,
+      `🧱 Trust Me · Dec 9 — ${TRAP_EMOJI[trap.real]} got me · ❤️❤️ left · should have trusted u/meera_k 😇`
+    );
+    // Same text again: 409; a second death (fewer hearts) is new text and may be shared.
+    await rejects(
+      env.game.share(maze, me, async () => undefined),
+      409
+    );
+    const again = await start(env, maze, 'me');
+    await env.game.resolveTrap(again.attemptId, me, {
+      trapId: trap.id,
+      action: wrongAction(trap),
+    });
+    const texts: string[] = [];
+    await env.game.share(maze, me, async (t) => void texts.push(t));
+    assert.match(
+      texts[0] ?? '',
+      /· ❤️ left · should have trusted u\/meera_k 😇$/
+    );
+  });
+
+  it('a death at a trap nobody whispered over mentions nobody', async () => {
+    const { trap, text } = await deathShare(null);
+    assert.equal(
+      text,
+      `🧱 Trust Me · Dec 9 — ${TRAP_EMOJI[trap.real]} got me · ❤️❤️ left`
+    );
+    assert.ok(!text.includes('u/'));
+  });
+
+  it('shares results stored before deaths were recorded, and never trusts a stored bad username', async () => {
+    const env = makeEnv();
+    const maze = await env.game.mazes.ensureDailyMaze('2026-12-09');
+    const me = player('me');
+    await env.store.set(
+      K.result(maze.id, me.uid),
+      JSON.stringify({
+        escapedMs: null,
+        livesUsedAtFinish: 1,
+        conned: ['meera_k'],
+        saved: [],
+      })
+    );
+    const texts: string[] = [];
+    await env.game.share(maze, me, async (t) => void texts.push(t));
+    assert.equal(
+      texts[0],
+      '🧱 Trust Me · Dec 9 — have not escaped yet · conned by u/meera_k 😈'
+    );
+
+    const old = parseStoredResult({
+      escapedMs: null,
+      livesUsedAtFinish: 1,
+      conned: [],
+      saved: [],
+    });
+    assert.ok(old);
+    assert.equal(old.death, undefined);
+    const forged = parseStoredResult({
+      escapedMs: null,
+      livesUsedAtFinish: 1,
+      conned: [],
+      saved: [],
+      death: {
+        real: 'fire',
+        ghost: {
+          name: 'x y [link](http://evil)',
+          claim: 'thorns',
+          honest: false,
+        },
+      },
+    });
+    assert.deepEqual(forged?.death, { real: 'fire', ghost: null });
+    const junk = parseStoredResult({
+      escapedMs: null,
+      livesUsedAtFinish: 1,
+      conned: [],
+      saved: [],
+      death: { real: 'lava' },
+    });
+    assert.ok(junk);
+    assert.equal(junk.death, undefined);
   });
 });

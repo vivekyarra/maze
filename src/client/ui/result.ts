@@ -1,13 +1,16 @@
-// ONE result layer after every attempt (escape or death) — a big emblem + Pebble, pictogram story, whisper chips.
-import type { Titles, TrapVerdict } from '../../shared/api';
+// ONE result layer after every attempt (escape or death) — a big emblem + Pebble, then either
+//  - escape: the time, rank, hearts; the ghosts who whispered this run; today's titles (if any), or
+//  - death: ONE pictogram story: who whispered -> what they claimed -> what it really was.
+// Every name is the same tappable pill (opens the Reddit profile); Follow / Message sit beside ONE name only.
+import { navigateTo } from '@devvit/web/client';
+import type { Title, Titles, TrapVerdict } from '../../shared/api';
 import { correctAction, TRAP_LABEL, type TrapType } from '../../shared/rules';
-import { whoChip } from './avatar';
+import { profileUrl, whoChip } from './avatar';
 import { h, ico, iconBtn, prefersReducedMotion, refuse, setIcon } from './dom';
 import { formatMs, heartsEl } from './format';
 import { buzz, fx } from './fx';
 import { openOverlay, type Overlay } from './overlay';
 import { pebbleSvg } from './pebble';
-import { titlesRow } from './titles';
 
 export type ResultData = {
   escaped: boolean;
@@ -41,18 +44,6 @@ const verdictLabel = (v: TrapVerdict): string => {
   return `${who} ${what} (${TRAP_LABEL[v.claim]})`;
 };
 
-/** Avatar + halo/horns + u/name + the trap they claimed. */
-const whisperChip = (v: TrapVerdict): HTMLElement =>
-  h('li', { class: `wh ${v.outcome}` }, [
-    whoChip(v.username, {
-      badge: v.honest ? 'halo' : 'horns',
-      house: v.isHouse,
-      col: true,
-      label: verdictLabel(v),
-      extra: h('span', { class: 'wh-claim' }, [ico(v.claim)]),
-    }),
-  ]);
-
 /** A speech bubble holding a trap pictogram, struck out (lie) or ticked (truth). */
 const claimBubble = (claim: TrapType, honest: boolean): HTMLElement =>
   h('span', { class: `say ${honest ? 'true' : 'lie'}` }, [ico('bubble', 'say-bg'), ico(claim, 'say-pic'), h('span', { class: 'say-mark' }, [ico(honest ? 'check' : 'bolt')])]);
@@ -64,15 +55,97 @@ const truthTile = (real: TrapType): HTMLElement =>
     h('span', { class: `real-move ${correctAction(real)}` }, [ico(correctAction(real) === 'jump' ? 'up' : 'down')]),
   ]);
 
-const story = (d: ResultData): HTMLElement => {
-  const real = d.death?.trueType ?? 'thorns';
-  const v = d.verdicts.find((x) => x.trapId === d.death?.trapId);
-  return h('div', { class: 'story' }, [
-    v ? whoChip(v.username, { badge: v.honest ? 'halo' : 'horns', house: v.isHouse, col: true, label: verdictLabel(v) }) : null,
-    v ? claimBubble(v.claim, v.honest) : null,
-    v ? ico('next', 'story-to') : null,
-    truthTile(real),
+const messageUrl = (name: string): string => `https://www.reddit.com/message/compose/?to=${encodeURIComponent(name)}`;
+
+/** Round icon button that opens a Reddit page (profile / compose) for a whisperer. */
+const redditLink = (icon: 'follow' | 'mail', label: string, url: string): HTMLButtonElement =>
+  iconBtn(icon, label, `rb story-act ${icon}`, (e) => {
+    e.stopPropagation();
+    navigateTo(url);
+  });
+
+/** The one name pill used everywhere on this card: avatar + halo/horns + underlined u/name -> profile. */
+const namePill = (name: string, o: { badge: 'halo' | 'horns'; house?: boolean; label: string; cls?: string }): HTMLElement => {
+  const chip = whoChip(name, {
+    badge: o.badge,
+    house: o.house ?? false,
+    label: o.house ? o.label : `${o.label}. Open u/${name}'s profile`,
+  });
+  chip.classList.add('who-link');
+  if (o.badge === 'horns') chip.classList.add('lied');
+  if (o.cls) chip.classList.add(o.cls);
+  return chip;
+};
+
+/** A name pill with Follow + Message beside it (real players only). */
+const whoRow = (cls: string, v: TrapVerdict): HTMLElement =>
+  h('div', { class: cls }, [
+    namePill(v.username, { badge: v.honest ? 'halo' : 'horns', house: v.isHouse, label: verdictLabel(v) }),
+    v.isHouse ? null : redditLink('follow', `Follow u/${v.username}`, profileUrl(v.username)),
+    v.isHouse ? null : redditLink('mail', `Message u/${v.username}`, messageUrl(v.username)),
   ]);
+
+/**
+ * The death, told once: [who whispered (tappable profile) + follow + message] over
+ * [what they claimed (tick / cross)] -> [what it really was]. A trap nobody whispered over shows only the truth.
+ */
+const story = (d: ResultData, v: TrapVerdict | undefined): HTMLElement => {
+  const real = d.death?.trueType ?? 'thorns';
+  if (!v) return h('div', { class: 'story bare' }, [truthTile(real)]);
+  return h('div', { class: `story ${v.honest ? 'told-true' : 'told-lie'}` }, [
+    whoRow('story-who', v),
+    h('div', { class: 'story-what' }, [claimBubble(v.claim, v.honest), ico('next', 'story-to'), truthTile(real)]),
+  ]);
+};
+
+/** One entry per ghost who whispered this run: saviours first, then the liars you saw through. */
+const runGhosts = (list: readonly TrapVerdict[]): TrapVerdict[] => {
+  const rank = (v: TrapVerdict): number => (v.outcome === 'saved' ? 0 : v.honest ? 1 : 2);
+  const seen = new Set<string>();
+  return [...list]
+    .sort((x, y) => rank(x) - rank(y))
+    .filter((v) => {
+      const k = v.username.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+};
+
+/** Escape: the ghosts of this run. The lead (your saviour, else the first) gets Follow + Message; the rest are pills. */
+const ghostsRow = (host: HTMLElement, list: readonly TrapVerdict[]): void => {
+  const vs = runGhosts(list);
+  const [lead, ...rest] = vs;
+  host.replaceChildren(
+    ...(lead ? [whoRow('ghosts-lead', lead)] : []),
+    ...(rest.length
+      ? [
+          h(
+            'div',
+            { class: 'ghosts-more' },
+            rest.map((v) => namePill(v.username, { badge: v.honest ? 'halo' : 'horns', house: v.isHouse, label: verdictLabel(v), cls: 'sm' }))
+          ),
+        ]
+      : [])
+  );
+  host.classList.toggle('none', vs.length === 0);
+};
+
+/** Today's title: a crown (saviour) or horns (con artist) medal with the count, then the holder's name pill. */
+const titleTile = (kind: 'saint' | 'con', t: Title): HTMLElement => {
+  const what = kind === 'saint' ? 'Saviour of the day' : 'Con artist of the day';
+  return h('div', { class: `ttl ${kind}` }, [
+    h('span', { class: 'ttl-medal', attrs: { role: 'img', 'aria-label': `${what}, ${t.count}` } }, [
+      ico(kind === 'saint' ? 'crown' : 'horns'),
+      h('span', { class: 'ttl-n', text: String(t.count) }),
+    ]),
+    namePill(t.username, { badge: kind === 'saint' ? 'halo' : 'horns', label: `${what}: u/${t.username}, ${t.count}`, cls: 'sm' }),
+  ]);
+};
+
+const renderDaily = (host: HTMLElement, t: Titles): void => {
+  host.replaceChildren(...(t.saviour ? [titleTile('saint', t.saviour)] : []), ...(t.conArtist ? [titleTile('con', t.conArtist)] : []));
+  host.classList.toggle('none', !t.saviour && !t.conArtist);
 };
 
 // Confetti: one pooled layer of CSS-animated bits, re-armed per escape.
@@ -172,29 +245,33 @@ export const showResult = (host: HTMLElement, d: ResultData, a: ResultActions): 
     ]),
     d.escaped
       ? h('div', { class: 'res-time', attrs: { role: 'img', 'aria-label': 'Your time' } }, [timeVal, ribbonSlot])
-      : story(d),
+      : story(d, deathV),
     h('div', { class: 'res-meta' }, [rankSlot, h('span', { class: 'res-hearts' }, [hearts]), bestChip, streakSlot]),
     h('div', { class: 'res-pebble', svg: pebbleSvg(d.escaped ? 'cheer' : 'dazed') }),
   ]);
 
-  const order: Record<TrapVerdict['outcome'], number> = { conned: 0, saved: 1, neutral: 2 };
-  const whispers = h('ul', { class: 'whispers', attrs: { 'aria-label': 'Who you trusted' } });
-  const renderWhispers = (list: readonly TrapVerdict[]): void => {
-    const vs = [...list].sort((x, y) => order[x.outcome] - order[y.outcome]);
-    whispers.replaceChildren(...vs.map(whisperChip));
-    whispers.classList.toggle('none', vs.length === 0);
-  };
-  renderWhispers(d.verdicts);
-
-  const titles = h('div', { class: 'res-titles' }, [titlesRow(d.titles)]);
+  const ghosts = h('div', { class: 'run-ghosts', attrs: { role: 'group', 'aria-label': 'Ghosts who whispered to you' } });
+  ghostsRow(ghosts, d.verdicts);
+  const daily = h('div', { class: 'daily', attrs: { role: 'group', 'aria-label': 'Titles of the day' } });
+  renderDaily(daily, d.titles);
 
   const mini = (n: number): HTMLElement => h('span', { class: 'hearts' }, Array.from({ length: n }, () => h('span', { class: 'heart' })));
-  const primary =
-    left > 0
-      ? iconBtn('retry', `Try again, ${left} lives left`, 'pb primary-cta', (e) => a.onRetry(e), [mini(left)])
+  const retryLabel = `Try again, ${left} lives left`;
+  // Death: the big button plays again (or turns you into a ghost). Escape: the big button is the leaderboard,
+  // and playing again for a better time is the small round button beside it.
+  const primary = d.escaped
+    ? iconBtn('trophy', 'Leaderboard', 'pb gold primary-cta', () => a.onLeaderboard())
+    : left > 0
+      ? iconBtn('retry', retryLabel, 'pb primary-cta', (e) => a.onRetry(e), [mini(left)])
       : iconBtn('ghost', 'Become a ghost', 'pb ghosty primary-cta', (e) => a.onGhost(e), [ico('next', 'go')]);
+  const second = !d.escaped
+    ? iconBtn('trophy', 'Leaderboard', 'rb board', () => a.onLeaderboard())
+    : left > 0
+      ? iconBtn('retry', retryLabel, 'rb again', (e) => a.onRetry(e), [h('span', { class: 'rb-n', text: String(left) })])
+      : iconBtn('ghost', 'Become a ghost', 'rb ghosty again', (e) => a.onGhost(e));
 
-  const shareBtn = iconBtn('share', 'Share to the comments', 'rb share', (e) => {
+  // Post this card as a comment on the game post (server-built text; after a death it names the whisperer).
+  const shareBtn = iconBtn('post', 'Post on Reddit', 'rb post', (e) => {
     shareBtn.disabled = true;
     shareBtn.classList.add('busy');
     void a.onShare(e).then((ok) => {
@@ -208,12 +285,14 @@ export const showResult = (host: HTMLElement, d: ResultData, a: ResultActions): 
     });
   });
   if (d.escaped && d.ms === null) shareBtn.disabled = true; // enabled once the time is known
-  const joinBtn = d.isSubscribed
-    ? null
-    : h('button', { class: 'rb join', attrs: { type: 'button', 'aria-label': `Join r/${d.subredditName}` } }, [
-        h('span', { class: 'join-r', text: 'r/' }),
-        ico('plus', 'join-plus'),
-      ]);
+  // Join the subreddit: escape card only (on a death card it read as "follow this person").
+  const joinBtn =
+    d.isSubscribed || !d.escaped
+      ? null
+      : h('button', { class: 'rb sm join', attrs: { type: 'button', 'aria-label': `Join r/${d.subredditName}` } }, [
+          h('span', { class: 'join-r', text: 'r/' }),
+          ico('plus', 'join-plus'),
+        ]);
   joinBtn?.addEventListener('click', () => {
     joinBtn.disabled = true;
     void a.onSubscribe().then((ok) => {
@@ -225,12 +304,13 @@ export const showResult = (host: HTMLElement, d: ResultData, a: ResultActions): 
       } else refuse(joinBtn);
     });
   });
-  const boardBtn = iconBtn('trophy', 'Leaderboard', 'rb board', () => a.onLeaderboard());
-
+  // Death: the story above already names the whisperer, so the tray is just the actions.
+  // Escape: this run's ghosts, today's titles, then at most three actions (join sits in the card's corner).
   const tray = h('div', { class: 'res-tray card' }, [
-    whispers,
-    titles,
-    h('div', { class: 'res-actions' }, [shareBtn, primary, boardBtn, joinBtn]),
+    d.escaped ? joinBtn : null,
+    d.escaped ? ghosts : null,
+    d.escaped ? daily : null,
+    h('div', { class: 'res-actions' }, [shareBtn, primary, second]),
   ]);
 
   const ov = openOverlay(host, 'free', `result ${tone}`, [top, tray], undefined, word);
@@ -245,8 +325,8 @@ export const showResult = (host: HTMLElement, d: ResultData, a: ResultActions): 
         : ''
     );
     ribbonSlot.replaceChildren(f.newBest ? h('span', { class: 'ribbon', attrs: { role: 'img', 'aria-label': 'New best time' } }, [ico('crown')]) : '');
-    renderWhispers(f.verdicts);
-    titles.replaceChildren(titlesRow(f.titles));
+    ghostsRow(ghosts, f.verdicts);
+    renderDaily(daily, f.titles);
     setStreak(f.streak);
     shareBtn.disabled = false;
   };
