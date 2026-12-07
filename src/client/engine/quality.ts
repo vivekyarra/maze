@@ -23,13 +23,23 @@ export type QualityTier = {
   wallDetail: 0 | 1;
   /** Multiplier on particle bursts / ember rate. */
   particles: number;
+  /**
+   * Sight down a corridor, in world units: where the distance haze starts and where it is solid. Every
+   * tier keeps a trap 12 cells (36 units) ahead readable; the slow tiers close the view in sooner behind it.
+   */
+  fogNear: number;
+  fogFar: number;
+  /** Grass blades are drawn out to this distance (the turf texture carries the rest). */
+  grassFar: number;
+  /** Half-width of the sun shadow frustum (world units): it reaches about as far as the haze lets you see detail. */
+  shadowSpan: number;
 };
 
-const HIGH: QualityTier = { name: 'high', maxPixelRatio: 2, minPixelRatio: 1, pixelBudget: 4.2e6, shadowMap: 1024, post: 2, grass: 1, grassBlades: 16, wallDetail: 1, particles: 1 };
+const HIGH: QualityTier = { name: 'high', maxPixelRatio: 2, minPixelRatio: 1, pixelBudget: 4.2e6, shadowMap: 1024, post: 2, grass: 1, grassBlades: 16, wallDetail: 1, particles: 1, fogNear: 30, fogFar: 96, grassFar: 58, shadowSpan: 23 };
 export const TIERS: readonly QualityTier[] = [
-  { name: 'minimal', maxPixelRatio: 1, minPixelRatio: 0.7, pixelBudget: 0.9e6, shadowMap: 512, post: 0, grass: 0.3, grassBlades: 12, wallDetail: 0, particles: 0.4 },
-  { name: 'low', maxPixelRatio: 1.25, minPixelRatio: 0.85, pixelBudget: 1.4e6, shadowMap: 512, post: 1, grass: 0.5, grassBlades: 13, wallDetail: 0, particles: 0.6 },
-  { name: 'medium', maxPixelRatio: 1.5, minPixelRatio: 1, pixelBudget: 2.3e6, shadowMap: 1024, post: 1, grass: 0.75, grassBlades: 16, wallDetail: 1, particles: 1 },
+  { name: 'minimal', maxPixelRatio: 1, minPixelRatio: 0.7, pixelBudget: 0.9e6, shadowMap: 512, post: 0, grass: 0.3, grassBlades: 12, wallDetail: 0, particles: 0.4, fogNear: 21, fogFar: 60, grassFar: 26, shadowSpan: 15 },
+  { name: 'low', maxPixelRatio: 1.25, minPixelRatio: 0.85, pixelBudget: 1.4e6, shadowMap: 512, post: 1, grass: 0.5, grassBlades: 13, wallDetail: 0, particles: 0.6, fogNear: 24, fogFar: 70, grassFar: 34, shadowSpan: 17 },
+  { name: 'medium', maxPixelRatio: 1.5, minPixelRatio: 1, pixelBudget: 2.3e6, shadowMap: 1024, post: 1, grass: 0.75, grassBlades: 16, wallDetail: 1, particles: 1, fogNear: 27, fogFar: 84, grassFar: 46, shadowSpan: 21 },
   HIGH,
 ];
 export const TOP_TIER = TIERS.length - 1;

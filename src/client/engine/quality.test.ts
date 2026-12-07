@@ -107,3 +107,21 @@ describe('quality tiers', () => {
     assert.equal(tierAt(-3).name, 'minimal');
   });
 });
+
+describe('sight per tier', () => {
+  it('every tier keeps a trap 12 cells (36 units) ahead out of the solid haze; slower tiers see less far', () => {
+    // the camera sits about 5 units behind Pebble: the trap is 41 units from the lens
+    const TRAP = 41;
+    for (let i = 0; i <= TOP_TIER; i++) {
+      const t = tierAt(i);
+      const haze = (TRAP - t.fogNear) / (t.fogFar - t.fogNear);
+      assert.ok(haze < 0.55, `${t.name}: a trap 12 cells ahead is ${Math.round(haze * 100)}% hazed`);
+      assert.ok(t.grassFar <= t.fogFar && t.shadowSpan > 9, t.name);
+      if (i > 0) {
+        const lower = tierAt(i - 1);
+        assert.ok(lower.fogNear < t.fogNear && lower.fogFar < t.fogFar && lower.grassFar < t.grassFar && lower.shadowSpan <= t.shadowSpan, t.name);
+      }
+    }
+    assert.equal(TIERS.length, TOP_TIER + 1);
+  });
+});

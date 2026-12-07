@@ -12,6 +12,8 @@ export const WALL_H = 5.0;
  * looking inflated.
  */
 export const PROP_K = 1 + ((CELL - WALL_T) / 2.24 - 1) * 0.5;
+/** A straight with this many open cells ahead of a running Pebble gets the full long-sight camera. */
+export const RUN_SIGHT_CELLS = 8;
 /** Height at which bubbles float above traps. */
 export const BUBBLE_Y = 2.15;
 

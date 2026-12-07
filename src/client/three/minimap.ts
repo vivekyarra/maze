@@ -2,7 +2,6 @@
 import type { Cell, RunnerMaze } from '../../shared/maze/types';
 import type { TrapType } from '../../shared/rules';
 import type { Grid } from '../engine/grid';
-import { dirOf } from './constants';
 import { roundRect } from './sprites';
 
 export type MiniMapState = {
@@ -23,8 +22,10 @@ export type MiniMap = {
 };
 
 const TRAP_DOT: Record<TrapType, string> = { fire: '#ff7a2a', hole: '#1b1b22', thorns: '#4f9a2c' };
-const SCALE = 2;
-const CELL_PX = 10;
+/** Backing-store pixels per CSS pixel (the UI shows the map at up to 150 CSS px on 2x screens). */
+const SCALE = 3;
+/** The map is always this many CSS px square, whatever the maze size: cells shrink, markers do not vanish. */
+const MAP_PX = 122;
 const PAD = 6;
 
 export const createMiniMap = (): MiniMap => {
@@ -34,12 +35,15 @@ export const createMiniMap = (): MiniMap => {
   let maze: RunnerMaze | null = null;
   let grid: Grid | null = null;
   let base: HTMLCanvasElement | null = null;
+  let cellPx = 10;
 
   const setMaze = (m: RunnerMaze, g: Grid): void => {
     maze = m;
     grid = g;
     const n = m.size;
-    const size = (n * CELL_PX + PAD * 2) * SCALE;
+    cellPx = (MAP_PX - PAD * 2) / n;
+    const CELL_PX = cellPx;
+    const size = Math.round((n * CELL_PX + PAD * 2) * SCALE);
     canvas.width = size;
     canvas.height = size;
     canvas.style.width = `${size / SCALE}px`;
@@ -58,7 +62,7 @@ export const createMiniMap = (): MiniMap => {
     b.fillStyle = 'rgba(240,222,190,0.92)';
     b.fillRect(PAD, PAD, n * CELL_PX, n * CELL_PX);
     b.strokeStyle = '#6b625a';
-    b.lineWidth = 1.6;
+    b.lineWidth = Math.max(1.1, Math.min(1.6, CELL_PX * 0.16));
     b.lineCap = 'round';
     b.beginPath();
     for (let y = 0; y < n; y++) {
@@ -86,15 +90,19 @@ export const createMiniMap = (): MiniMap => {
     b.stroke();
     const mark = (c: Cell, color: string): void => {
       b.fillStyle = color;
-      b.fillRect(PAD + c.x * CELL_PX + 2, PAD + c.y * CELL_PX + 2, CELL_PX - 4, CELL_PX - 4);
+      const inset = CELL_PX * 0.2;
+      b.fillRect(PAD + c.x * CELL_PX + inset, PAD + c.y * CELL_PX + inset, CELL_PX - inset * 2, CELL_PX - inset * 2);
     };
     mark(m.start, 'rgba(90,110,130,0.6)');
     mark(m.exit, '#ffc94d');
-    void dirOf;
   };
 
   const draw = (s: MiniMapState): void => {
     if (!ctx || !maze || !grid || !base) return;
+    const CELL_PX = cellPx;
+    // markers keep a readable size on a big maze (a dot may fill its cell, never spill far over it)
+    const dot = Math.max(2.2, Math.min(3, CELL_PX * 0.36));
+    const arrow = Math.max(0.8, Math.min(1, CELL_PX / 8));
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(base, 0, 0);
@@ -111,12 +119,12 @@ export const createMiniMap = (): MiniMap => {
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(cx, cy, 4.6, 0, Math.PI * 2);
+        ctx.arc(cx, cy, dot + 1.6, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.fillStyle = TRAP_DOT[type];
       ctx.beginPath();
-      ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+      ctx.arc(cx, cy, dot, 0, Math.PI * 2);
       ctx.fill();
     }
     // player
@@ -125,6 +133,7 @@ export const createMiniMap = (): MiniMap => {
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(-s.yaw);
+    ctx.scale(arrow, arrow);
     ctx.fillStyle = s.ghost ? '#a9c8ff' : '#e0694d';
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1.2;

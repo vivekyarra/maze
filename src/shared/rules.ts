@@ -5,7 +5,13 @@ export type Action = 'jump' | 'roll' | 'none';
 
 export const TRAP_TYPES: readonly TrapType[] = ['fire', 'hole', 'thorns'];
 
-export const GRID_SIZE = 11;
+/**
+ * Cells per side of the daily maze. 17 (not 15): every trap needs a 12-cell straight approach plus the
+ * trap cell and a straight cell after it (14 steps in one line), and a 17-cell row is 16 steps, so lanes
+ * have 2 cells of slack for varied trap positions, connectors and decoy branches; on 15 every trap lane
+ * would have to run exactly wall to wall.
+ */
+export const GRID_SIZE = 17;
 export const LIVES_PER_DAY = 3;
 
 /** Movement speeds in cells per second. */
@@ -19,8 +25,11 @@ export const ACTION_WINDOW = 0.8;
 export const MIN_TRAPS = 8;
 export const MAX_TRAPS = 10;
 
-/** Bubbles are readable from this many cells away. */
-export const BUBBLE_RANGE = 4;
+/**
+ * Bubbles are readable from this many cells away: the whole 12+ cell straight approach every trap gets
+ * (3 s at a run), so the claim is up as soon as the trap comes into view and can be weighed while running.
+ */
+export const BUBBLE_RANGE = 12;
 
 export const correctAction = (t: TrapType): Exclude<Action, 'none'> =>
   t === 'thorns' ? 'roll' : 'jump';

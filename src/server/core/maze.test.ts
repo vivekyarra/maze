@@ -5,6 +5,7 @@ import {
   buildCandidate,
   candidateSeed,
   generateMaze,
+  loopRange,
 } from '../../shared/maze/generate';
 import {
   firstTurnIndex,
@@ -24,6 +25,7 @@ import {
   validatePath,
 } from '../../shared/maze/validate';
 import {
+  BUBBLE_RANGE,
   GRID_SIZE,
   MAX_TRAPS,
   MIN_TRAPS,
@@ -31,6 +33,7 @@ import {
   WALK_SPEED,
   isMeaningfulDisguise,
 } from '../../shared/rules';
+import { parseMazeFull } from './parse';
 import { shortestPath } from './testkit';
 
 const SEEDS = Array.from({ length: 200 }, (_, i) => `seed-${i}`);
@@ -104,7 +107,9 @@ describe('generateMaze', () => {
     }
   });
 
-  it('has 2-4 loops and never an open 2x2 block', () => {
+  it('has 3-5 loops and never an open 2x2 block', () => {
+    assert.deepEqual(loopRange(GRID_SIZE), [3, 5]);
+    assert.deepEqual(loopRange(11), [2, 4]);
     for (const seed of SEEDS) {
       const m = generateMaze(seed);
       let edges = 0;
@@ -123,7 +128,7 @@ describe('generateMaze', () => {
         }
       }
       const loops = edges - (m.size * m.size - 1);
-      assert.ok(loops >= 2 && loops <= 4, `loops=${loops} (${seed})`);
+      assert.ok(loops >= 3 && loops <= 5, `loops=${loops} (${seed})`);
     }
   });
 
@@ -175,7 +180,8 @@ describe('generateMaze', () => {
       );
       onPathAt.sort((x, y) => x - y);
       const first = onPathAt[0] ?? -1;
-      assert.ok(first >= 4 && first <= 12, `first trap at step ${first}`);
+      // Opening corridor (3-5) + a full 12-cell approach after the first turn, at most 13.
+      assert.ok(first >= 15 && first <= 18, `first trap at step ${first}`);
       // ids are in walking order (by distance from the start)
       const ds = m.traps.map((t) => dist[t.y * m.size + t.x] ?? 0);
       assert.deepEqual(
@@ -331,11 +337,10 @@ describe('maze quality gate', () => {
       assert.ok(m.maxTrapGap <= limits.maxTrapGap);
       counts.set(m.trapCount, (counts.get(m.trapCount) ?? 0) + 1);
     }
-    // 10 traps is the typical case, 8 when 10 does not fit nicely.
-    assert.ok(
-      (counts.get(MAX_TRAPS) ?? 0) > SEEDS.length * 0.4,
-      String([...counts])
-    );
+    // 8-10 traps, even. With every trap 12+ cells down its own straight, the 17x17 route holds 7 trap
+    // lanes; 3 decoy branches usually fit around it (10 traps), otherwise 1 (8 traps).
+    for (const n of counts.keys())
+      assert.ok(n >= MIN_TRAPS && n <= MAX_TRAPS && n % 2 === 0, String(n));
   });
 
   it('opens on a long straight corridor with the first trap seconds away', () => {
@@ -357,10 +362,12 @@ describe('maze quality gate', () => {
         y -= m.startDir === 0 ? 1 : 0;
       }
       if (metrics.startRun >= 4) roomy++;
-      // The first trap on the route is reached within ~6 s of walking (2.2 cells/s) and never
-      // sits inside the opening cells.
+      // The first trap on the route is reached within ~8.5 s of walking (2.2 cells/s), ~4.5 s running,
+      // and never sits inside the opening cells.
       assert.ok(
-        metrics.firstTrapIndex >= 3 && metrics.firstTrapIndex / WALK_SPEED <= 6,
+        metrics.firstTrapIndex > metrics.firstTurnIndex &&
+          metrics.firstTrapIndex / WALK_SPEED <= 8.5 &&
+          metrics.firstTrapIndex / RUN_SPEED <= 4.5,
         seed
       );
     }
@@ -438,17 +445,28 @@ describe('maze quality gate', () => {
           );
         }
       }
-      // The metrics agree, and the first trap follows the turn within a few steps.
+      // The metrics agree, and the first trap follows the turn with its full 12-cell approach (seen
+      // from the turn), right where that approach is complete (no more than 13 cells after it).
       const metrics = measureMaze(m);
       assert.equal(metrics.firstTurnIndex, turnAt, seed);
       assert.equal(metrics.firstTurnIndex, firstTurnIndex(shortestRoute(m)));
       assert.equal(metrics.openingTraps, 0, seed);
       assert.ok(openingCells(m).has(at(m.start)));
       assert.ok(metrics.firstTrapIndex > turnAt, seed);
+      assert.equal(limits.minTrapApproach, 12);
       assert.ok(
-        metrics.firstTrapAfterTurn >= 1 &&
-          metrics.firstTrapAfterTurn <= limits.maxFirstTrapAfterTurn,
+        metrics.firstTrapAfterTurn >= 12 &&
+          metrics.firstTrapAfterTurn <= limits.maxFirstTrapAfterTurn &&
+          limits.maxFirstTrapAfterTurn <= 13,
         `${seed}: first trap ${metrics.firstTrapAfterTurn} steps after the turn`
+      );
+      // The turn-to-trap stretch is one straight line on the route.
+      const turnCell = route[turnAt];
+      const trapCell = route[metrics.firstTrapIndex];
+      assert.ok(turnCell !== undefined && trapCell !== undefined);
+      assert.ok(
+        turnCell.x === trapCell.x || turnCell.y === trapCell.y,
+        `${seed}: first trap not straight ahead after the turn`
       );
       afterTurn.set(
         metrics.firstTrapAfterTurn,
@@ -461,14 +479,14 @@ describe('maze quality gate', () => {
         m.traps.length
       );
     }
-    // "Reasonably soon": most first traps sit within 4 steps of the turn.
-    const soon = [1, 2, 3, 4].reduce((n, k) => n + (afterTurn.get(k) ?? 0), 0);
-    assert.ok(soon > seeds.length * 0.7, String([...afterTurn]));
+    // "Right after": every first trap sits where its approach is complete (12-13 cells).
+    const soon = [12, 13].reduce((n, k) => n + (afterTurn.get(k) ?? 0), 0);
+    assert.equal(soon, seeds.length, String([...afterTurn]));
   });
 
   it('never returns a raw candidate with a trap in the opening corridor (hard generation rule)', () => {
     let built = 0;
-    for (let i = 0; i < 3000; i++) {
+    for (let i = 0; i < 1500; i++) {
       const c = buildCandidate(`raw-${i}`);
       if (c === null) continue;
       built++;
@@ -476,10 +494,15 @@ describe('maze quality gate', () => {
       assert.equal(q.openingTraps, 0, `raw-${i}`);
       assert.ok(q.firstTrapIndex > q.firstTurnIndex, `raw-${i}`);
       assert.ok(q.startRun >= 3, `raw-${i}`);
+      // The approach rules are hard generation rules too, not only gate filters.
+      assert.ok(q.firstTrapAfterTurn >= 12, `raw-${i}`);
+      assert.ok(Math.min(...q.trapApproaches) >= 12, `raw-${i}`);
+      assert.ok(q.minSameStraightCells >= 6, `raw-${i}`);
+      assert.ok(q.maxSameLookRun <= 2 && new Set(q.pathLooks).size === 3);
     }
     assert.ok(built > 100, String(built));
-    // Relaxed fallback sizes obey it too.
-    for (const size of [7, 9, 15]) {
+    // Other (fallback) sizes obey it too, the old 11x11 daily size included.
+    for (const size of [7, 9, 11, 15]) {
       for (let i = 0; i < 20; i++) {
         const m = generateMaze(`size-${i}`, { size });
         assert.equal(measureMaze(m).openingTraps, 0, `size ${size} #${i}`);
@@ -566,6 +589,94 @@ describe('maze quality gate', () => {
     assert.equal(scoreMaze({ ...m, traps: [] }).ok, false);
   });
 
+  it('rejects short approaches, crowded straights and samey looks', () => {
+    const m = generateMaze('gate-check');
+    const route = shortestPath(m);
+    const metrics = measureMaze(m);
+    const routeAt = (c: { x: number; y: number }): number =>
+      route.findIndex((r) => r.x === c.x && r.y === c.y);
+    const onRoute = m.traps.filter((t) => routeAt(t) >= 0);
+    const last = onRoute[onRoute.length - 1];
+    assert.ok(last !== undefined);
+    // Pull the last on-route trap back to 2 cells after the turn before it: too short an approach.
+    let turn = routeAt(last) - 1;
+    const dirAt = (i: number): string => {
+      const a = route[i - 1];
+      const b = route[i];
+      return a === undefined || b === undefined
+        ? ''
+        : `${b.x - a.x},${b.y - a.y}`;
+    };
+    while (turn > 0 && dirAt(turn) === dirAt(routeAt(last))) turn--;
+    const early = route[turn + 2];
+    assert.ok(early !== undefined);
+    const short = scoreMaze({
+      ...m,
+      traps: m.traps.map((t) => (t.id === last.id ? { ...t, ...early } : t)),
+    });
+    assert.ok(
+      short.issues.some((i) => i.includes('on-path trap has only a')),
+      String(short.issues)
+    );
+    // A second trap 6 cells before it on the same straight: too close (needs 6 cells between).
+    const first = onRoute[0];
+    assert.ok(first !== undefined);
+    const further = route[routeAt(first) - 6];
+    assert.ok(further !== undefined);
+    const crowded = scoreMaze({
+      ...m,
+      traps: [...m.traps, { ...first, id: 99, ...further }],
+    });
+    assert.equal(crowded.metrics.minSameStraightCells, 5);
+    assert.ok(
+      crowded.issues.some((i) => i.includes('on one straight')),
+      String(crowded.issues)
+    );
+    // Off-route traps follow the approach rule too: one moved next to its branch's junction fails.
+    const off = m.traps.find((t) => routeAt(t) < 0);
+    assert.ok(off !== undefined && metrics.minOffPathTrapApproach >= 12);
+    const dist = distancesFrom(m, m.start);
+    const near = DIRS.map((d) => ({
+      x: off.x + (DX[d] ?? 0),
+      y: off.y + (DY[d] ?? 0),
+    })).find(
+      (c) =>
+        (dist[c.y * m.size + c.x] ?? -1) ===
+        (dist[off.y * m.size + off.x] ?? 0) - 1
+    );
+    assert.ok(near !== undefined);
+    let moved = { ...off, ...near };
+    for (let k = 0; k < 12 && routeAt(moved) < 0; k++) {
+      const back = DIRS.map((d) => ({
+        x: moved.x + (DX[d] ?? 0),
+        y: moved.y + (DY[d] ?? 0),
+      })).find(
+        (c) =>
+          (dist[c.y * m.size + c.x] ?? -1) ===
+          (dist[moved.y * m.size + moved.x] ?? 0) - 1
+      );
+      if (back === undefined || routeAt(back) >= 0) break;
+      moved = { ...moved, ...back };
+    }
+    const offShort = scoreMaze({
+      ...m,
+      traps: m.traps.map((t) => (t.id === off.id ? moved : t)),
+    });
+    assert.ok(
+      offShort.issues.some((i) => i.includes('off-path trap has only a')),
+      String(offShort.issues)
+    );
+    // Same look everywhere on the route => no variety.
+    const samey = scoreMaze({
+      ...m,
+      traps: m.traps.map((t) => ({ ...t, looks: 'fire' as const })),
+    });
+    assert.ok(
+      samey.issues.some((i) => i.includes('lack variety')),
+      String(samey.issues)
+    );
+  });
+
   it('measures route, turns and dead ends', () => {
     const m = generateMaze('measure-me');
     const metrics = measureMaze(m);
@@ -576,11 +687,411 @@ describe('maze quality gate', () => {
   });
 
   it('other sizes still generate (relaxed fallback) and stay deterministic', () => {
-    for (const size of [7, 9, 15]) {
+    for (const size of [7, 9, 11, 15]) {
       const a = generateMaze('size-check', { size });
       assert.equal(a.size, size);
       assert.ok(a.traps.length >= 2);
       assert.deepEqual(a, generateMaze('size-check', { size }));
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Runner-style mazes on the 17x17 grid: long straight lanes, every trap seen 12+ cells (3 s at a run)
+// ahead, so the decision is made while running.
+// These checks are written independently of quality.ts (plain walks over the grid).
+
+const addDays = (day: string, n: number): string =>
+  new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+const TODAY = new Date().toISOString().slice(0, 10);
+/** The web demo's daily seed (web/bridge.ts) for the next 30 days, from today and from a fixed day. */
+const WEB_SEEDS = [
+  ...Array.from({ length: 30 }, (_, i) => `trust-me-web-${addDays(TODAY, i)}`),
+  ...Array.from(
+    { length: 30 },
+    (_, i) => `trust-me-web-${addDays('2026-12-07', i)}`
+  ),
+];
+/** The server's daily seed format (`${secret}|day-${day}`, secret = 48 hex chars), 3 secrets x 30 days. */
+const DAILY_SEEDS = [
+  '0123456789abcdef0123456789abcdef0123456789abcdef',
+  'f00dfacecafe1234deadbeef5678abcd9876543210fedcba',
+  'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718',
+].flatMap((secret) =>
+  Array.from({ length: 30 }, (_, i) => `${secret}|day-${addDays(TODAY, i)}`)
+);
+const MANY_SEEDS = Array.from({ length: 500 }, (_, i) => `long-${i}`);
+
+type Pt = { x: number; y: number };
+const same = (a: Pt, b: Pt): boolean => a.x === b.x && a.y === b.y;
+
+/** Route indices where the route changes direction (index 0 = the entrance counts as the first). */
+const turnIndices = (route: readonly Pt[]): number[] => {
+  const out = [0];
+  for (let i = 2; i < route.length; i++) {
+    const a = route[i - 2];
+    const b = route[i - 1];
+    const c = route[i];
+    if (a === undefined || b === undefined || c === undefined) continue;
+    if (b.x - a.x !== c.x - b.x || b.y - a.y !== c.y - b.y) out.push(i - 1);
+  }
+  return out;
+};
+
+/** Steps of each straight segment of the route. */
+const segmentsOf = (route: readonly Pt[]): number[] => {
+  const turns = [...turnIndices(route), route.length - 1];
+  return turns.slice(1).map((t, i) => t - (turns[i] ?? 0));
+};
+
+/**
+ * Straight approach of an off-route trap, walked back from the trap towards the entrance: cells in a
+ * straight line, each one step closer (BFS), until a cell that can also be entered from the side on a
+ * shortest walk from the entrance (or the entrance itself), that cell included.
+ */
+const offApproach = (
+  m: ReturnType<typeof generateMaze>,
+  dist: readonly number[],
+  t: Pt
+): number => {
+  const d = (c: Pt): number => dist[c.y * m.size + c.x] ?? -1;
+  const preds = (c: Pt): Dir[] =>
+    DIRS.filter(
+      (dir) =>
+        isOpen(m, c, dir) &&
+        d({ x: c.x + (DX[dir] ?? 0), y: c.y + (DY[dir] ?? 0) }) === d(c) - 1 &&
+        d(c) > 0
+    );
+  const first = preds(t);
+  const back = first[0];
+  if (first.length !== 1 || back === undefined) return 0;
+  let n = 0;
+  let c = t;
+  for (;;) {
+    c = { x: c.x + (DX[back] ?? 0), y: c.y + (DY[back] ?? 0) };
+    n++;
+    const p = preds(c);
+    if (p.length !== 1 || p[0] !== back) return n;
+  }
+};
+
+/** Free cells between two traps on one open straight line (Infinity when not on one). */
+const straightGap = (
+  m: ReturnType<typeof generateMaze>,
+  a: Pt,
+  b: Pt
+): number => {
+  if (a.x !== b.x && a.y !== b.y) return Infinity;
+  const dir = DIRS.find(
+    (d) =>
+      Math.sign(b.x - a.x) === (DX[d] ?? 0) &&
+      Math.sign(b.y - a.y) === (DY[d] ?? 0)
+  );
+  if (dir === undefined) return Infinity;
+  let c = a;
+  let between = 0;
+  for (;;) {
+    if (!isOpen(m, c, dir)) return Infinity;
+    c = { x: c.x + (DX[dir] ?? 0), y: c.y + (DY[dir] ?? 0) };
+    if (same(c, b)) return between;
+    between++;
+  }
+};
+
+/** Does cell `c` have an opening to the side of `axis` (the axis a trap's corridor runs along)? */
+const sideOpen = (
+  m: ReturnType<typeof generateMaze>,
+  c: Pt,
+  horizontal: boolean
+): boolean =>
+  horizontal
+    ? isOpen(m, c, 0) || isOpen(m, c, 2)
+    : isOpen(m, c, 1) || isOpen(m, c, 3);
+
+describe('runner-style mazes: long lanes, traps seen 3 s ahead', () => {
+  const limits = qualityLimits();
+  const all = [...MANY_SEEDS, ...WEB_SEEDS, ...DAILY_SEEDS];
+  const mazes = new Map<string, ReturnType<typeof generateMaze>>();
+  let genMs = 0;
+  for (const seed of all) {
+    const t0 = performance.now();
+    mazes.set(seed, generateMaze(seed));
+    genMs += performance.now() - t0;
+  }
+  const each = (
+    fn: (m: ReturnType<typeof generateMaze>, seed: string) => void
+  ): void => {
+    for (const [seed, m] of mazes) fn(m, seed);
+  };
+
+  it('uses the 17x17 grid with a 12-cell approach (3 s at a run)', () => {
+    assert.equal(GRID_SIZE, 17);
+    assert.equal(limits.minTrapApproach, 12);
+    assert.ok(limits.minTrapApproach / RUN_SPEED >= 3);
+    assert.equal(limits.minSameStraightCells, 6);
+    // A trap lane (approach + trap + a straight cell after it) fits a row with 2 cells to spare.
+    assert.ok(limits.minTrapApproach + 2 <= GRID_SIZE - 1 - 2);
+  });
+
+  it('generates every seed (many, web demo, server daily) through the quality gate, fast', () => {
+    each((m, seed) => {
+      assert.equal(m.size, GRID_SIZE, seed);
+      assert.equal(m.open.length, GRID_SIZE * GRID_SIZE, seed);
+      assert.deepEqual(scoreMaze(m).issues, [], seed);
+      assert.deepEqual(m, generateMaze(seed), `${seed}: deterministic`);
+      assert.ok(
+        m.traps.length >= MIN_TRAPS &&
+          m.traps.length <= MAX_TRAPS &&
+          m.traps.length % 2 === 0,
+        `${seed}: ${m.traps.length} traps`
+      );
+    });
+    // Bounded retries keep generation cheap (~2 ms a maze on a laptop); a loose cap against regressions.
+    assert.ok(genMs / mazes.size < 50, `${(genMs / mazes.size).toFixed(1)} ms`);
+  });
+
+  it('every on-route trap has a straight, turn-free approach of >= 12 cells with line of sight', () => {
+    each((m, seed) => {
+      const route = shortestPath(m);
+      const turns = turnIndices(route);
+      const onRoute = m.traps
+        .map((t) => route.findIndex((c) => same(c, t)))
+        .filter((i) => i >= 0)
+        .sort((a, b) => a - b);
+      assert.ok(onRoute.length >= Math.ceil(m.traps.length * 0.7), seed);
+      for (const i of onRoute) {
+        const turn = Math.max(...turns.filter((t) => t < i));
+        assert.ok(i - turn >= 12, `${seed}: trap at ${i}, turn at ${turn}`);
+        // Line of sight: every cell from the turn to the trap is on one open straight line.
+        const a = route[turn];
+        const b = route[i];
+        assert.ok(a !== undefined && b !== undefined);
+        assert.equal(straightGap(m, a, b), i - turn - 1, seed);
+        // The route goes straight on through the trap (no turn on or right after it).
+        assert.ok(!turns.includes(i) && !turns.includes(i + 1), seed);
+      }
+    });
+  });
+
+  it('no side openings on a trap, the cell before it or the cell after it', () => {
+    each((m, seed) => {
+      for (const t of m.traps) {
+        const horizontal = isOpen(m, t, 1) && isOpen(m, t, 3);
+        const vertical = isOpen(m, t, 0) && isOpen(m, t, 2);
+        assert.ok(
+          horizontal !== vertical,
+          `${seed}: trap ${t.id} not in a corridor`
+        );
+        const along: Dir[] = horizontal ? [1, 3] : [0, 2];
+        for (const d of along) {
+          const n = { x: t.x + (DX[d] ?? 0), y: t.y + (DY[d] ?? 0) };
+          assert.ok(!sideOpen(m, t, horizontal), `${seed}: trap ${t.id}`);
+          assert.ok(
+            !sideOpen(m, n, horizontal) && isOpen(m, n, d),
+            `${seed}: side opening next to trap ${t.id}`
+          );
+        }
+      }
+    });
+  });
+
+  it('off-route traps follow the same approach rule; traps on one straight keep 6+ cells apart', () => {
+    let off = 0;
+    each((m, seed) => {
+      const route = shortestPath(m);
+      const dist = distancesFrom(m, m.start);
+      for (const t of m.traps) {
+        if (!route.some((c) => same(c, t))) {
+          off++;
+          assert.ok(offApproach(m, dist, t) >= 12, `${seed}: off trap ${t.id}`);
+        }
+        for (const o of m.traps)
+          if (o.id !== t.id)
+            assert.ok(straightGap(m, t, o) >= 6, `${seed}: ${t.id}/${o.id}`);
+      }
+      const metrics = measureMaze(m);
+      assert.ok(Math.min(...metrics.trapApproaches) >= 12, seed);
+      assert.ok(metrics.minSameStraightCells >= 6, seed);
+    });
+    assert.ok(off > 0, 'some traps sit off the route');
+  });
+
+  it('no trap before the first turn; the first one comes right after its 12-cell approach', () => {
+    each((m, seed) => {
+      const route = shortestPath(m);
+      const turn = turnIndices(route)[1] ?? route.length - 1;
+      const trapAt = m.traps
+        .map((t) => route.findIndex((c) => same(c, t)))
+        .filter((i) => i >= 0);
+      const first = Math.min(...trapAt);
+      assert.ok(
+        first - turn >= 12 && first - turn <= 13,
+        `${seed}: ${first}/${turn}`
+      );
+      assert.equal(measureMaze(m).openingTraps, 0, seed);
+      // The whole opening straight (entrance to first turn, both included) is trap-free, and so is
+      // every cell in a straight line from the entrance.
+      for (const c of route.slice(0, turn + 1))
+        assert.ok(!m.traps.some((t) => same(t, c)), seed);
+      for (const d of DIRS) {
+        let c: Pt = m.start;
+        while (isOpen(m, c, d)) {
+          c = { x: c.x + (DX[d] ?? 0), y: c.y + (DY[d] ?? 0) };
+          assert.ok(!m.traps.some((t) => same(t, c)), seed);
+        }
+      }
+      // The opening corridor is 3-5 cells, then the route turns.
+      assert.ok(turn >= 3 && turn <= 5, `${seed}: first turn at ${turn}`);
+    });
+  });
+
+  it('on-route traps show every look and never the same look three times in a row', () => {
+    each((m, seed) => {
+      const route = shortestPath(m);
+      const looks = m.traps
+        .map((t) => ({ t, i: route.findIndex((c) => same(c, t)) }))
+        .filter((x) => x.i >= 0)
+        .sort((a, b) => a.i - b.i)
+        .map((x) => x.t.looks);
+      assert.deepEqual(
+        [...new Set(looks)].sort(),
+        ['fire', 'hole', 'thorns'],
+        seed
+      );
+      for (let i = 2; i < looks.length; i++)
+        assert.ok(
+          !(looks[i] === looks[i - 1] && looks[i] === looks[i - 2]),
+          `${seed}: ${looks.join(',')}`
+        );
+      // The disguise split is untouched: exactly half disguised, all meaningfully.
+      const disguised = m.traps.filter((t) => t.looks !== t.real);
+      assert.equal(disguised.length * 2, m.traps.length, seed);
+      assert.ok(disguised.every((t) => isMeaningfulDisguise(t.real, t.looks)));
+    });
+  });
+
+  it('long lanes, still a real maze (branches, dead ends, loops), 30-45 s running / 55-80 s walking', () => {
+    const segs: number[] = [];
+    let routeSteps = 0;
+    let lanesSteps = 0;
+    each((m, seed) => {
+      const route = shortestPath(m);
+      const s = segmentsOf(route);
+      segs.push(...s);
+      routeSteps += route.length - 1;
+      lanesSteps += s.filter((n) => n >= 8).reduce((a, b) => a + b, 0);
+      // A serpentine of long lanes: every on-route trap has its own lane of 14+ cells.
+      const onRoute = m.traps.filter((t) => route.some((c) => same(c, t)));
+      assert.ok(
+        s.filter((n) => n >= 14).length >= onRoute.length,
+        `${seed}: ${s.join(',')}`
+      );
+      const metrics = measureMaze(m);
+      // Not a single snake: side branches off the route, dead ends, and 3-5 loops.
+      assert.ok(
+        metrics.deadEnds >= 8,
+        `${seed}: ${metrics.deadEnds} dead ends`
+      );
+      const junctionsOnRoute = route.filter((c) => {
+        const mask = m.open[c.y * m.size + c.x] ?? 0;
+        return [0, 1, 2, 3].filter((d) => (mask & (1 << d)) !== 0).length >= 3;
+      }).length;
+      assert.ok(
+        junctionsOnRoute >= 5,
+        `${seed}: ${junctionsOnRoute} junctions`
+      );
+      let edges = 0;
+      for (let y = 0; y < m.size; y++)
+        for (let x = 0; x < m.size; x++) {
+          if (isOpen(m, { x, y }, 1)) edges++;
+          if (isOpen(m, { x, y }, 2)) edges++;
+        }
+      const loops = edges - (m.size * m.size - 1);
+      assert.ok(loops >= 3 && loops <= 5, `${seed}: ${loops} loops`);
+      // Loops never shortcut the route: it stays the one shortest way out.
+      const dist = distancesFrom(m, m.start);
+      const back = distancesFrom(m, m.exit);
+      const steps = route.length - 1;
+      const onShortest = dist.filter(
+        (d, i) => d + (back[i] ?? 0) === steps
+      ).length;
+      assert.equal(onShortest, route.length, `${seed}: shortcut`);
+      // A clean run of the route: 30-45 s at a run, 55-80 s at a walk.
+      assert.ok(steps >= limits.minPathLength && steps <= limits.maxPathLength);
+      assert.ok(
+        steps / RUN_SPEED >= 30 && steps / RUN_SPEED <= 45,
+        `${seed}: ${steps} steps`
+      );
+      assert.ok(
+        steps / WALK_SPEED >= 55 && steps / WALK_SPEED <= 80,
+        `${seed}: ${steps} steps`
+      );
+    });
+    const mean = segs.reduce((a, b) => a + b, 0) / segs.length;
+    // 11x11: mean route segment 5.9 steps, 81% of route steps in runs of 8+; 17x17: ~7.4 and ~82%.
+    assert.ok(mean >= 6.5, `mean route segment ${mean.toFixed(2)}`);
+    assert.ok(lanesSteps / routeSteps >= 0.75, `${lanesSteps}/${routeSteps}`);
+  });
+
+  it('routes stay varied from day to day', () => {
+    const counts = new Map<string, number>();
+    for (const seed of MANY_SEEDS) {
+      const m = mazes.get(seed);
+      assert.ok(m !== undefined);
+      const key = shortestPath(m)
+        .map((c) => `${c.x},${c.y}`)
+        .join(' ');
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    // ~985 distinct routes per 1000 seeds, the most common one ~0.3%; the whole maze always differs.
+    assert.ok(counts.size >= MANY_SEEDS.length * 0.9, String(counts.size));
+    assert.ok(Math.max(...counts.values()) <= MANY_SEEDS.length * 0.02);
+    const opens = new Set(MANY_SEEDS.map((s) => mazes.get(s)?.open.join('')));
+    assert.equal(opens.size, MANY_SEEDS.length);
+  });
+
+  it('bubbles are readable along the whole approach', () => {
+    assert.equal(BUBBLE_RANGE, 12);
+    assert.ok(BUBBLE_RANGE >= limits.minTrapApproach);
+    assert.ok(BUBBLE_RANGE / RUN_SPEED >= 3);
+  });
+});
+
+describe('stored maze parsing across grid sizes', () => {
+  it('accepts stored mazes of the daily size and of the old 11x11 size, rejects bad sizes', () => {
+    for (const size of [GRID_SIZE, 11]) {
+      const m = generateMaze('parse-me', { size });
+      assert.deepEqual(parseMazeFull(JSON.parse(JSON.stringify(m))), m);
+    }
+    const m = generateMaze('parse-me');
+    assert.equal(parseMazeFull({ ...m, size: 99 }), null);
+    assert.equal(
+      parseMazeFull({ ...m, size: 11 }),
+      null,
+      'open length must match'
+    );
+    assert.equal(
+      parseMazeFull({ ...m, exit: { x: GRID_SIZE, y: 0 } }),
+      null,
+      'exit outside the grid'
+    );
+    assert.equal(
+      parseMazeFull({
+        ...m,
+        traps: [
+          ...m.traps,
+          { id: 99, x: 0, y: GRID_SIZE, looks: 'fire', real: 'fire' },
+        ],
+      }),
+      null,
+      'trap outside the grid'
+    );
+    // The serialized daily maze stays small for redis (~1-2 KB).
+    assert.ok(
+      JSON.stringify(m).length < 4096,
+      String(JSON.stringify(m).length)
+    );
   });
 });

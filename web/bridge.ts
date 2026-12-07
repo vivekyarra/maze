@@ -12,8 +12,8 @@ import { isMeaningfulDisguise, TRAP_TYPES } from '../src/shared/rules';
 // Bump the version whenever the maze generator changes: the store holds the generated daily maze,
 // so returning visitors would otherwise keep yesterday's layout rules. The username lives under its
 // own key and survives the bump.
-const STORE_KEY = 'trustme-web-store-v2';
-const LEGACY_STORE_KEYS = ['trustme-web-store-v1'];
+const STORE_KEY = 'trustme-web-store-v3';
+const LEGACY_STORE_KEYS = ['trustme-web-store-v1', 'trustme-web-store-v2'];
 const USER_KEY = 'trustme-web-user';
 const SUBREDDIT = 'TrustMeMaze';
 const FAKE_GHOSTS = [
@@ -97,7 +97,7 @@ const reddit: RedditPort = {
 const { game, posts } = createServices(store, reddit);
 
 const ready = (async (): Promise<void> => {
-  const flag = `web:seeded2:${day}`;
+  const flag = `web:seeded3:${day}`;
   if ((await store.get(flag)) !== undefined) return;
   const maze = await game.mazes.createDemoMaze({ id: MAZE_ID, seed: `trust-me-web-${day}`, day });
   await game.mazes.linkPost(maze.id, postId);

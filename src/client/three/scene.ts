@@ -70,8 +70,16 @@ export const GHOST: Palette = {
   sun: '#e2ecff',
 };
 
-export const FOG_NEAR = 12.5;
-export const FOG_FAR = 40;
+/**
+ * Distance haze of the full-quality view: a trap 12 cells (36 units) down a straight corridor is still
+ * clearly in view, the far end of the longest corridor fades into the sky. (Per tier: engine/quality.)
+ */
+export const FOG_NEAR = 30;
+export const FOG_FAR = 96;
+/** Half-width of the sun shadow frustum (world units) until the engine sets one. */
+const SHADOW_SPAN = 23;
+/** The sun light sits this far from the middle of its shadow frustum. */
+const SUN_BACK = 34;
 /** Direction the sun light comes from (normalised in code). */
 const SUN_DIR = new Vector3(-0.27, 0.925, 0.27).normalize();
 const SUN_INTENSITY = 3.3;
@@ -90,8 +98,12 @@ export type SceneKit = {
   /** 0 = normal palette, 1 = ghost palette. */
   setTint: (t: number) => void;
   setFogRange: (near: number, far: number) => void;
-  /** Keep the tight shadow frustum centred on the player. */
+  /** Keep the shadow frustum centred on (x, z): the middle of what the camera sees along the corridor. */
   followShadow: (x: number, z: number, casterMoved?: boolean) => void;
+  /** Half-width of the shadow frustum in world units (follows the sight distance of the quality tier). */
+  setShadowSpan: (half: number) => void;
+  /** Far clip plane (the ghost overview of a big maze hangs higher than a small one's). */
+  setViewDistance: (far: number) => void;
   setSize: (w: number, h: number, pixelRatio: number) => void;
   /** 2 = bloom + FXAA + grade, 1 = FXAA + grade, 0 = direct render. */
   setQuality: (q: number) => void;
@@ -293,12 +305,18 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
   sun.shadow.normalBias = 0.03;
   sun.shadow.radius = 3;
   const sc = sun.shadow.camera;
-  sc.left = -12.5;
-  sc.right = 12.5;
-  sc.top = 12.5;
-  sc.bottom = -12.5;
-  sc.near = 1;
-  sc.far = 50;
+  let shadowSpan = SHADOW_SPAN;
+  const applyShadowSpan = (): void => {
+    sc.left = -shadowSpan;
+    sc.right = shadowSpan;
+    sc.top = shadowSpan;
+    sc.bottom = -shadowSpan;
+    sc.near = 1;
+    // (deep enough for the ground at the far corner of the frustum, seen along the slanted sun)
+    sc.far = SUN_BACK + shadowSpan * 1.45 * Math.hypot(SUN_DIR.x, SUN_DIR.z) + 4;
+    sc.updateProjectionMatrix();
+  };
+  applyShadowSpan();
   scene.add(sun);
   scene.add(sun.target);
 
@@ -383,7 +401,7 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
   let shadowAge = 0;
   const followShadow = (x: number, z: number, casterMoved = true): void => {
     // snap to shadow texels to avoid shimmering while moving
-    const texel = 25 / shadowSize;
+    const texel = (2 * shadowSpan) / shadowSize;
     const sx = Math.round(x / texel) * texel;
     const sz = Math.round(z / texel) * texel;
     // the walls never move: redraw the map when the frustum steps or a caster (Pebble, a trap
@@ -397,7 +415,7 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
     shadowX = sx;
     shadowZ = sz;
     sun.target.position.set(sx, 0, sz);
-    sun.position.set(sx + SUN_DIR.x * 25, SUN_DIR.y * 25, sz + SUN_DIR.z * 25);
+    sun.position.set(sx + SUN_DIR.x * SUN_BACK, SUN_DIR.y * SUN_BACK, sz + SUN_DIR.z * SUN_BACK);
   };
 
   // count every pass of a frame (shadow map, scene, post) in renderer.info
@@ -427,6 +445,19 @@ export const createSceneKit = (container: HTMLElement): SceneKit => {
       fog.far = far;
     },
     followShadow,
+    setShadowSpan: (half) => {
+      const next = Math.max(8, Math.min(40, half));
+      if (next === shadowSpan) return;
+      shadowSpan = next;
+      shadowX = Number.NaN;
+      applyShadowSpan();
+    },
+    setViewDistance: (far) => {
+      const next = Math.max(140, far);
+      if (next === camera.far) return;
+      camera.far = next;
+      camera.updateProjectionMatrix();
+    },
     setSize,
     setQuality: (q) => {
       quality = Math.max(0, Math.min(2, Math.round(q)));

@@ -3,6 +3,7 @@
 import {
   AdditiveBlending,
   BufferGeometry,
+  CanvasTexture,
   CatmullRomCurve3,
   BackSide,
   CircleGeometry,
@@ -25,6 +26,7 @@ import {
   RingGeometry,
   ShaderMaterial,
   SphereGeometry,
+  SRGBColorSpace,
   Texture,
   TorusGeometry,
   TubeGeometry,
@@ -35,15 +37,16 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { RunnerTrap } from '../../shared/maze/types';
 import type { TrapType } from '../../shared/rules';
 import type { Grid } from '../engine/grid';
-import { CELL, PROP_K, WALL_T, clamp, damp, easeOutBack, makeRng, smoothstep } from './constants';
+import { CELL, PROP_K, WALL_H, WALL_T, clamp, damp, easeOutBack, makeRng, smoothstep } from './constants';
 import { createParticles, SHAPE_CHUNK, SHAPE_LEAF, SHAPE_SMOKE, SHAPE_SOFT, SHAPE_STAR, type Particles, type ParticleShape, type ParticleSpec } from './particles';
 import { createTrapSticker, unitsPerPixel, type CanvasSprite } from './sprites';
 import { PIT_R } from './maze3d';
-import { grassSet, pitLipTexture, pitWallTexture, radialTexture } from './textures';
+import { createCanvas, grassSet, pitLipTexture, pitWallTexture, radialTexture } from './textures';
 
 export type TrapsView = {
   group: Group;
-  update: (dt: number, time: number, camera: PerspectiveCamera, viewportH: number) => void;
+  /** `far`: where the distance haze is solid (traps beyond it are not drawn). */
+  update: (dt: number, time: number, camera: PerspectiveCamera, viewportH: number, far: number) => void;
   /** 0..1 glow for the trap whose action window the mascot is in (null = none). */
   setWindow: (trapId: number | null) => void;
   /** Death reveal: morph to the true type and pop the "IT WAS ..." label. */
@@ -1048,6 +1051,38 @@ type TrapEntry = {
   smokeAcc: number;
   revealIsFire: boolean;
   walls: Walls;
+  /** Far stand-in for a pit (see FAR_PIT): null for the other looks. */
+  farPit: Mesh | null;
+};
+
+/**
+ * Seen from far down a corridor a pit is edge-on: a hair-thin dark line in the turf. From FAR_FROM
+ * units on, a dark mouth with its soil rim stands up over it, facing the camera, growing to FAR_PIT_H
+ * tall at FAR_FULL: the hole reads as a hole from 12 cells away and melts back into the real pit as
+ * Pebble closes in. A fire burns taller over the same range; brambles grow a little.
+ */
+const FAR_FROM = 9;
+const FAR_FULL = 26;
+const FAR_PIT_H = 1.15;
+const FAR_FIRE = 0.45;
+const FAR_THORNS = 0.14;
+
+const farPitTexture = (): CanvasTexture => {
+  const { canvas, ctx } = createCanvas(128, 64);
+  const ell = (rx: number, ry: number, fill: string): void => {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.ellipse(64, 34, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  // trampled soil, broken rim, the dark mouth, a darker throat low in it
+  ell(62, 28, '#5d4a30');
+  ell(56, 24, '#8a6c48');
+  ell(49, 19.5, '#2a1c10');
+  ell(46, 17, '#0d0907');
+  const t = new CanvasTexture(canvas);
+  t.colorSpace = SRGBColorSpace;
+  return t;
 };
 
 const LABEL_BG: Record<TrapType, string> = { fire: '#ff9a4d', hole: '#8a7a6a', thorns: '#7cbf4a' };
@@ -1095,6 +1130,12 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
   group.add(ring);
   let ringT = -1;
 
+  const farPitTex = farPitTexture();
+  const farPitMat = new MeshBasicMaterial({ map: farPitTex, transparent: true, depthWrite: false });
+  const farPitGeo = new PlaneGeometry(1, 1);
+  farPitGeo.translate(0, 0.5, 0);
+  const farPitW = 2 * PIT_R + 0.5;
+
   for (const t of traps) {
     const root = new Group();
     root.position.set(t.x * CELL, 0, t.y * CELL);
@@ -1104,6 +1145,14 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
     const walls: Walls = [!grid.open(t.x, t.y, alongZ ? 1 : 0), !grid.open(t.x, t.y, alongZ ? 3 : 2)];
     const looks = buildType(A, t.looks, false, t.id * 7 + 1, t.looks === 'hole', walls);
     root.add(looks.obj);
+    let farPit: Mesh | null = null;
+    if (t.looks === 'hole') {
+      farPit = new Mesh(farPitGeo, farPitMat);
+      farPit.position.y = 0.03;
+      farPit.renderOrder = 3;
+      farPit.visible = false;
+      root.add(farPit);
+    }
     group.add(root);
     entries.set(t.id, {
       trap: t,
@@ -1118,6 +1167,7 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       emberAcc: 0,
       smokeAcc: 0,
       revealIsFire: false,
+      farPit,
     });
   }
 
@@ -1211,7 +1261,7 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
     setFade(b, clear);
     b.obj.visible = clear > 0.02 && (b !== e.looks || b.obj.scale.x > 0.01);
   };
-  const update = (dt: number, time: number, camera: PerspectiveCamera, viewportH: number): void => {
+  const update = (dt: number, time: number, camera: PerspectiveCamera, viewportH: number, far: number): void => {
     camera.getWorldPosition(camPos);
     A.fireTime.value = time;
     // firelight breathes: the ground pool and the wash on the walls flicker together
@@ -1234,7 +1284,21 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       if (!e) continue;
       const camD = camPos.distanceTo(e.root.position);
       const near = camD < 14;
-      e.root.visible = camD < 40;
+      e.root.visible = camD < far;
+      if (!e.root.visible) continue;
+      // far level of detail (not in the top-down overview, not once the trap is sprung or x-rayed)
+      const intact = e.reveal === null && e.xray === null && e.looks.obj.visible;
+      const farK = intact && camPos.y < WALL_H ? smoothstep(FAR_FROM, FAR_FULL, camD) : 0;
+      if (e.farPit) {
+        e.farPit.visible = farK > 0.02;
+        if (e.farPit.visible) {
+          e.farPit.scale.set(farPitW, FAR_PIT_H * farK, 1);
+          e.farPit.rotation.y = Math.atan2(camPos.x - e.root.position.x, camPos.z - e.root.position.z) - e.root.rotation.y;
+        }
+      } else if (e.reveal === null) {
+        if (e.looks.blaze) e.looks.blaze.scale.y = 1.06 * (1 + FAR_FIRE * farK);
+        else e.looks.obj.scale.y = 1 + FAR_THORNS * farK;
+      }
       if (!near) continue;
       // a bramble right in front of the lens (Pebble has just gone through, the camera trails
       // behind him) melts away so it never fills the screen
@@ -1449,6 +1513,9 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
         m.dispose();
       }
       windowTex.dispose();
+      farPitTex.dispose();
+      farPitMat.dispose();
+      farPitGeo.dispose();
       ringMat.dispose();
       A.wallGlowMat.dispose();
       soft.dispose();

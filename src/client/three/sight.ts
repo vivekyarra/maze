@@ -17,8 +17,8 @@ const POST_IN = 0.2;
 const OPEN_OUT = 0.05;
 /** A camera this close to a cell (wall band, doorway) counts as standing in it. */
 const START_PAD = 0.3;
-/** Flood budget per call: beyond it the answer is "everything" (never expected in an 11x11 maze). */
-const BUDGET = 6000;
+/** Flood budget per maze cell: beyond it the answer is "everything" (never expected in a real maze). */
+const BUDGET_PER_CELL = 50;
 
 /**
  * Fills `out` (size * size, 1 = maybe visible) for a camera at world (px, pz). `see(x, y, d)` says
@@ -34,7 +34,7 @@ export const visibleCells = (
 ): boolean => {
   const n = g.size;
   out.fill(0);
-  let budget = BUDGET;
+  let budget = BUDGET_PER_CELL * n * n;
   let starts = 0;
   const h = CELL / 2;
 
