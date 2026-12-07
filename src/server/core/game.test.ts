@@ -9,7 +9,7 @@ import {
   type TrapType,
 } from '../../shared/rules';
 import type { MazeFull, Trap } from '../../shared/maze/types';
-import { houseClaim, minPossibleMs } from '../../shared/maze/validate';
+import { minPossibleMs } from '../../shared/maze/validate';
 import { GameError } from './errors';
 import { verdictFor } from './game';
 import {
@@ -22,7 +22,6 @@ import {
   wrongAction,
   type Env,
 } from './testkit';
-import { HOUSE_NAME } from './bubbles';
 
 const rejects = async (p: Promise<unknown>, status: number): Promise<void> => {
   await assert.rejects(
@@ -313,28 +312,18 @@ describe('bubble queue', () => {
     );
   });
 
-  it('falls back to the labelled house spirit only when a trap has no real comments, and it vanishes', async () => {
+  it('shows bubbles only from real whispers: no comments on a trap means no bubble', async () => {
     const env = makeEnv();
     const maze = await testMaze(env);
     const first = await env.game.startAttempt(maze, player('r1'));
-    assert.equal(first.bubbles.length, maze.traps.length);
-    for (const b of first.bubbles) {
-      assert.equal(b.isHouse, true);
-      assert.equal(b.username, HOUSE_NAME);
-      const trap = maze.traps[b.trapId];
-      assert.ok(trap);
-      assert.equal(b.claim, houseClaim(maze.id, maze, trap));
-    }
+    assert.deepEqual(first.bubbles, []);
     await env.game.seedComment(maze, player('ghost'), 2, claim(maze, 2));
     const second = await env.game.startAttempt(maze, player('r2'));
-    const b2 = second.bubbles.find((b) => b.trapId === 2);
+    assert.equal(second.bubbles.length, 1);
+    const b2 = second.bubbles[0];
+    assert.equal(b2?.trapId, 2);
     assert.equal(b2?.isHouse, false);
     assert.equal(b2?.username, 'ghost');
-    assert.equal(second.bubbles.find((b) => b.trapId === 3)?.isHouse, true);
-    assert.equal(
-      second.bubbles.filter((b) => b.isHouse).length,
-      maze.traps.length - 1
-    );
   });
 
   it('never sends real trap types to a runner', async () => {
@@ -475,7 +464,7 @@ describe('verdicts, saved/conned and titles', () => {
     assert.deepEqual(titles.saviour, { username: 'honest', count: 1 });
   });
 
-  it('does not count house spirits in titles but still returns a verdict', async () => {
+  it('a trap with no whisper gives no verdict and no titles', async () => {
     const env = makeEnv();
     const maze = await testMaze(env);
     const trap = maze.traps[0];
@@ -485,7 +474,7 @@ describe('verdicts, saved/conned and titles', () => {
       trapId: trap.id,
       action: rightAction(trap),
     });
-    assert.equal(res.verdict?.isHouse, true);
+    assert.equal(res.verdict ?? null, null);
     assert.deepEqual(await env.game.titles(maze.id), {
       saviour: null,
       conArtist: null,

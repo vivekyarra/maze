@@ -20,9 +20,7 @@ import { Rng, hashString } from '../../shared/maze/rng';
 import { DX, DY, isOpen, type Dir } from '../../shared/maze/types';
 import {
   distancesFrom,
-  houseClaim,
   minPossibleMs,
-  teachingTrapIds,
   validatePath,
 } from '../../shared/maze/validate';
 import {
@@ -245,7 +243,7 @@ describe('generateMaze', () => {
   });
 });
 
-describe('validatePath / minPossibleMs / houseClaim', () => {
+describe('validatePath / minPossibleMs', () => {
   const maze = generateMaze('validate-me');
   const path = shortestPath(maze);
 
@@ -313,28 +311,6 @@ describe('validatePath / minPossibleMs / houseClaim', () => {
     const ms = minPossibleMs(40);
     assert.ok(ms < (40 / RUN_SPEED) * 1000);
     assert.ok(ms > (40 / RUN_SPEED) * 1000 * 0.8);
-  });
-
-  it('house spirit is seeded, truthful on teaching and disguised traps, ~50% elsewhere, lies meaningful', () => {
-    let truthful = 0;
-    let n = 0;
-    for (const seed of SEEDS) {
-      const m = generateMaze(seed);
-      const teaching = teachingTrapIds(m);
-      assert.equal(teaching.size, TEACHING_TRAPS);
-      for (const t of m.traps) {
-        const claim = houseClaim(seed, m, t);
-        assert.equal(claim, houseClaim(seed, m, t));
-        if (teaching.has(t.id) || t.looks !== t.real) {
-          assert.equal(claim, t.real, seed);
-          continue;
-        }
-        n++;
-        if (claim === t.real) truthful++;
-        else assert.ok(isMeaningfulDisguise(t.real, claim));
-      }
-    }
-    assert.ok(truthful / n > 0.43 && truthful / n < 0.57, `${truthful / n}`);
   });
 });
 
