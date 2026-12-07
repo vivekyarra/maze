@@ -2,7 +2,7 @@
 // runner logic together behind the `Engine` contract.
 import { Vector3 } from 'three';
 import type { Cell, Dir, RunnerMaze, Trap } from '../../shared/maze/types';
-import { opposite } from '../../shared/maze/types';
+import { opposite, turnLeft, turnRight } from '../../shared/maze/types';
 import type { TrapType } from '../../shared/rules';
 import { RUN_SPEED, WALK_SPEED } from '../../shared/rules';
 import { createBubbles } from '../three/bubbles';
@@ -41,6 +41,7 @@ import { createTraps, type TrapsView } from '../three/traps3d';
 import { createKeyboardInput } from '../input/keyboard';
 import { createPointerInput } from '../input/touch';
 import type { CreateEngine, Engine, HintKind, MoveMode } from './contract';
+import { settle, type Ease } from './ease';
 import { createGrid, type Grid } from './grid';
 import { createGovernor, initialTier, pixelRatioFor, tierAt, TIERS, type DeviceHints } from './quality';
 import { createRunner, type Runner } from './runner';
@@ -50,6 +51,14 @@ export type EngineDebug = {
   teleport: (c: Cell, d: Dir) => void;
   turn: (side: 'left' | 'right') => void;
   act: (kind: 'jump' | 'roll') => void;
+  /** U-turn (the U-shaped swipe). */
+  turnBack: () => void;
+  /** Walk / run / stop, as the HUD buttons do. */
+  mode: (m: MoveMode) => void;
+  /** Motion probe: Pebble's world position and yaw, the camera's world position and the yaw / pitch it looks along. */
+  probe: () => { x: number; z: number; yaw: number; camX: number; camY: number; camZ: number; camYaw: number; camPitch: number };
+  /** The loaded maze's walls (per-cell open bit mask), start cell and heading. */
+  maze: () => { size: number; open: number[]; start: Cell; startDir: Dir; traps: Cell[] } | null;
   state: () => {
     cell: Cell;
     dir: Dir;
@@ -88,6 +97,18 @@ const SHADOW_BEHIND = 9;
 const DEATH_TOTAL = 1.5;
 const CELEBRATION = 2.9;
 const CELEBRATION_REDUCED = 1.6;
+/**
+ * Turns are eased springs (rate 1/s; within 5 % after 4.74 / rate seconds), never a snap:
+ * a quarter turn on the spot or a late swipe takes about 0.18 s, turning right round about 0.3 s,
+ * and the heading of a corner arc is followed closely.
+ */
+const TURN_W = 26;
+const TURN_BACK_W = 16;
+const TURN_TRACK_W = 34;
+/** The same for where he is drawn: he carries his momentum through a pivot / turn-round and eases onto the new line. */
+const SLIDE_W = 12;
+/** ...but the eased offset never carries him further than this (cells) from a cell centre towards a wall. */
+const SLIDE_WALL = 0.25;
 
 type Glide = {
   fromX: number;
@@ -140,7 +161,16 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   // visual state
   let yawS = 0;
   let yawRate = 0;
-  const off = { x: 0, z: 0 };
+  /** yawS minus the heading he is turning to, easing to 0 */
+  const yawOff: Ease = { x: 0, v: 0 };
+  let yawW = TURN_TRACK_W;
+  /** a pivot / turn-round happened since the last frame */
+  let yawKick: 'pivot' | 'reverse' | null = null;
+  /** drawn position minus the runner's (cells), easing to 0 */
+  const offX: Ease = { x: 0, v: 0 };
+  const offZ: Ease = { x: 0, v: 0 };
+  let lastX = 0;
+  let lastZ = 0;
   const mpos = new Vector3();
 
   // death / escape sequences
@@ -475,6 +505,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       turned: (kind) => {
         // turning on the spot / doubling back: the camera should swing in behind the new heading
         if (kind === 'reverse' || (runner?.speed() ?? 0) < 0.4) dropTrail();
+        if (kind !== 'arc') yawKick = kind === 'reverse' || yawKick === 'reverse' ? 'reverse' : 'pivot';
         callbacks.onSfx('turn', kind === 'arc' ? 0.5 : 0.7);
         if (hint === 'turn') showHint(null);
       },
@@ -597,10 +628,15 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   const placeMascotAtRunner = (snapCam: boolean): void => {
     if (!runner) return;
     const v = runner.visual();
-    off.x = 0;
-    off.z = 0;
+    runner.takeSnap();
+    offX.x = offX.v = offZ.x = offZ.v = 0;
+    yawOff.x = yawOff.v = 0;
+    yawKick = null;
+    yawW = TURN_TRACK_W;
     dropTrail();
     mpos.set(v.x * CELL, 0, v.y * CELL);
+    lastX = mpos.x;
+    lastZ = mpos.z;
     yawS = yawOfDir(runner.dir());
     mascot.root.position.copy(mpos);
     mascot.root.rotation.y = yawS;
@@ -697,23 +733,71 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     if (!runner || !maze || !grid) return;
     if (!escape || !escape.arrived) runner.update(dt);
     const v = runner.visual();
+    // A pivot / turn-round moves the runner's line at once. The drawn Pebble carries on from where
+    // he was, as fast as he was going, and eases onto the new line: no jump in place or in speed.
     const sn = runner.takeSnap();
-    off.x += sn.x;
-    off.z += sn.y;
-    const k = Math.exp(-dt * 13);
-    off.x *= k;
-    off.z *= k;
-    const tx = (v.x + off.x) * CELL;
-    const tz = (v.y + off.z) * CELL;
+    offX.x += sn.x;
+    offX.v += sn.vx;
+    offZ.x += sn.y;
+    offZ.v += sn.vy;
+    settle(offX, SLIDE_W, dt);
+    settle(offZ, SLIDE_W, dt);
+    if (offX.x !== 0 || offZ.x !== 0) {
+      // (the carried momentum never takes him into a wall)
+      const cx = Math.round(v.x + offX.x);
+      const cy = Math.round(v.y + offZ.x);
+      const fx = v.x + offX.x - cx;
+      const fz = v.y + offZ.x - cy;
+      if (Math.abs(fx) > SLIDE_WALL && fx * offX.x > 0 && !grid.open(cx, cy, fx > 0 ? 1 : 3)) {
+        const cut = Math.min(Math.abs(offX.x), Math.abs(fx) - SLIDE_WALL) * Math.sign(fx);
+        offX.x -= cut;
+        if (offX.v * fx > 0) offX.v = 0;
+      }
+      if (Math.abs(fz) > SLIDE_WALL && fz * offZ.x > 0 && !grid.open(cx, cy, fz > 0 ? 2 : 0)) {
+        const cut = Math.min(Math.abs(offZ.x), Math.abs(fz) - SLIDE_WALL) * Math.sign(fz);
+        offZ.x -= cut;
+        if (offZ.v * fz > 0) offZ.v = 0;
+      }
+    }
+    const tx = (v.x + offX.x) * CELL;
+    const tz = (v.y + offZ.x) * CELL;
+    // ground actually covered this frame (cells/s): his feet keep step with it
+    const gx = dt > 0 ? (tx - lastX) / (CELL * dt) : 0;
+    const gz = dt > 0 ? (tz - lastZ) / (CELL * dt) : 0;
+    const ground = Math.hypot(gx, gz);
+    lastX = tx;
+    lastZ = tz;
     mpos.set(tx, 0, tz);
     pushTrail(tx, tz);
     const spd = runner.speed();
     const targetYaw = spd > 0.05 || runner.action().kind !== 'none' ? yawOfVec(v.tx, v.ty) : yawOfDir(runner.dir());
     const prev = yawS;
-    if (!runner.isDead() && !escape?.arrived) yawS += wrapAngle(targetYaw - yawS) * damp(spd > 0.3 ? 18 : 13, dt);
+    if (!runner.isDead() && !escape?.arrived) {
+      // His facing is the heading plus an eased offset: round a corner arc it follows the curve; a
+      // pivot or a turn-round (the heading jumps) becomes one quick, smooth spin.
+      let e = wrapAngle(yawS - targetYaw);
+      if (yawKick) {
+        yawW = yawKick === 'reverse' ? TURN_BACK_W : TURN_W;
+        if (Math.abs(e) > Math.PI - 0.05 && Math.abs(yawOff.v) < 1) {
+          // right round: the side he spins to is chosen, not left to rounding (towards an opening
+          // beside him, else over his left shoulder)
+          const d = runner.dir();
+          const c = runner.cell();
+          const toRight = grid.open(c.x, c.y, turnLeft(d)) && !grid.open(c.x, c.y, turnRight(d));
+          e = toRight ? Math.abs(e) : -Math.abs(e);
+        }
+        yawKick = null;
+      } else if (yawW !== TURN_TRACK_W && Math.abs(e) < 0.03 && Math.abs(yawOff.v) < 0.5) yawW = TURN_TRACK_W;
+      yawOff.x = e;
+      settle(yawOff, yawW, dt);
+      yawS = targetYaw + yawOff.x;
+    }
     yawRate = lerp(yawRate, dt > 0 ? wrapAngle(yawS - prev) / dt : 0, damp(10, dt));
     const a = runner.action();
-    pose.speed = spd;
+    // (standing but still easing back onto his line: he steps, never glides on planted feet)
+    pose.speed = Math.max(spd, Math.min(ground, WALK_SPEED) * (spd < 0.4 ? 1 : 0));
+    // (along the way he faces: turning round he back-pedals for a moment, then runs on)
+    pose.ground = spd < 0.4 ? pose.speed : -(gx * Math.sin(yawS) + gz * Math.cos(yawS));
     pose.yawRate = yawRate;
     pose.action = a.kind;
     pose.actionU = a.u;
@@ -944,8 +1028,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
         const g = glide;
         glide = null;
         runner?.place(g.cell, g.dir);
-        off.x = 0;
-        off.z = 0;
+        offX.x = offX.v = offZ.x = offZ.v = 0;
+        yawOff.x = yawOff.v = 0;
         g.resolve();
       }
     }
@@ -1056,6 +1140,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     }
     mascot.root.position.copy(mpos);
     mascot.root.rotation.y = yawS;
+    // (scripted moves, the celebration and ghost glides, are not the runner's: plain step cycle)
+    if (ghost || glide || escape?.arrived) pose.ground = pose.speed;
     mascot.update(dt, simTime, pose);
 
     const f = followInput();
@@ -1339,6 +1425,22 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     },
     turn: (side) => runner?.swipeTurn(side),
     act: (kind) => runner?.doAction(kind),
+    turnBack: () => runner?.turnBack(),
+    mode: (m) => engine.setMoveMode(m),
+    probe: () => {
+      camera.getWorldDirection(camDir);
+      return {
+        x: mpos.x,
+        z: mpos.z,
+        yaw: yawS,
+        camX: camera.position.x,
+        camY: camera.position.y,
+        camZ: camera.position.z,
+        camYaw: Math.atan2(camDir.x, camDir.z),
+        camPitch: Math.asin(clamp(camDir.y, -1, 1)),
+      };
+    },
+    maze: () => (maze ? { size: maze.size, open: [...maze.open], start: maze.start, startDir: maze.startDir, traps: maze.traps.map((t) => ({ x: t.x, y: t.y })) } : null),
     state: () => ({
       cell: runner?.cell() ?? { x: 0, y: 0 },
       dir: runner?.dir() ?? 0,

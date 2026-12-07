@@ -36,6 +36,12 @@ export type MascotAction = 'none' | 'jump' | 'roll';
 export type MascotPose = {
   /** Current ground speed in cells/s. */
   speed: number;
+  /**
+   * Ground he really covers along his facing (cells/s, signed): his step cycle follows it, so his
+   * feet keep step when the drawn path differs from his nominal speed (the inside of a corner, the
+   * moment he turns round and back-pedals). Default: `speed`.
+   */
+  ground?: number;
   /** Signed yaw rate (rad/s) for leaning into turns. */
   yawRate: number;
   action: MascotAction;
@@ -440,7 +446,6 @@ export const createMascot = (): Mascot => {
 
   const gait = (dt: number, time: number, pose: MascotPose): void => {
     const v = pose.speed; // cells/s
-    const vu = v * CELL; // units/s
     moveAmt = lerp(moveAmt, clamp(v / 0.9, 0, 1), damp(12, dt));
     runAmt = lerp(runAmt, clamp((v - WALK_SPEED) / (RUN_SPEED - WALK_SPEED), 0, 1), damp(7, dt));
     const m = moveAmt;
@@ -454,10 +459,11 @@ export const createMascot = (): Mascot => {
     const front = L * 0.45;
     const back = L * 0.55;
     const prevPhase = phase;
-    phase = (phase + (vu * dt) / stride) % 1;
+    const gu = (pose.ground ?? v) * CELL; // units/s
+    phase = (((phase + (gu * dt) / stride) % 1) + 1) % 1;
     // footfalls at phase 0 and 0.5
     const crossed = (a: number, b: number, mark: number): boolean => (a <= b ? a < mark && b >= mark : a < mark || b >= mark);
-    if (v > 0.25 && pose.action === 'none' && (crossed(prevPhase, phase, 0.5) || crossed(prevPhase, phase, 0.999))) {
+    if (v > 0.25 && gu > 0 && pose.action === 'none' && (crossed(prevPhase, phase, 0.5) || crossed(prevPhase, phase, 0.999))) {
       emit('step', clamp(v / RUN_SPEED, 0.3, 1));
     }
     const lift = lerp(0.115, 0.25, runAmt);
