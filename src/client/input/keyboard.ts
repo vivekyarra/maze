@@ -1,9 +1,10 @@
-// Desktop keys: W/↑ hold = walk (with Shift = run), A/D/←/→ turn, Space jump,
-// S/↓ roll, Esc pause.
+// Desktop keys: W/↑ hold = walk (with Shift = run), A/D/←/→ turn, Q/Backspace turn back,
+// Space jump, S/↓ roll, Esc pause.
 
 export type KeyHandlers = {
   onHoldChange: (holding: boolean, run: boolean) => void;
   onTurn: (dir: 'left' | 'right') => void;
+  onTurnBack: () => void;
   onJump: () => void;
   onRoll: () => void;
   onPause: () => void;
@@ -62,6 +63,11 @@ export const createKeyboardInput = (h: KeyHandlers): KeyboardInput => {
       case 'ArrowRight':
         e.preventDefault();
         if (!e.repeat) h.onTurn('right');
+        break;
+      case 'KeyQ':
+      case 'Backspace':
+        e.preventDefault();
+        if (!e.repeat) h.onTurnBack();
         break;
       case 'Space':
         e.preventDefault();
