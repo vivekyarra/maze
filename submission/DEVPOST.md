@@ -6,7 +6,7 @@
 - Play in the browser (no account needed): https://vivekyarra.github.io/maze/
 - Demo post: `https://www.reddit.com/r/TrustMeMaze/comments/…` _(fill in — created from the mod menu: "Trust Me: create demo maze post")_
 
-> **Judges:** open the demo post → **ENTER**. Trust a stranger or your own eyes. After your 3 lives, **Become a Ghost** to see the truth and leave whispers for the next player.
+> **Judges:** open the demo post → **ENTER**. Trust a stranger or your own eyes. After your 3 lives, **Become a Ghost** to see the truth and leave one whisper for the next player.
 
 ## Inspiration
 Every daily puzzle asks *"can you solve it?"*. We wanted one that asks *"who do you believe?"*. The best moments on Reddit are strangers helping strangers — and strangers trolling strangers. Trust Me turns that into a 90-second game: a maze where every trap is disguised as something else, and the only help comes from ghosts — real Redditors who already used up their lives, can see the truth, and may be telling it… or conning you.
@@ -16,7 +16,7 @@ Every daily puzzle asks *"can you solve it?"*. We wanted one that asks *"who do 
 - **Three traps, two moves.** 🔥 Fire and ⚫ Holes need a **jump** (swipe up). 🌿 Thorns need a **roll** (swipe down). But one trap in each maze wears a disguise: a "fire" may really be thorns. There are no tells — the disguised trap is pixel-identical. The first three traps are always honest, so you learn the moves before the maze starts lying.
 - **Ghost whispers.** Above every trap floats a speech bubble from a real Redditor: *"u/meera_k: it's thorns!"*. They know the truth. Do you trust them?
 - **3 lives = 3 attempts.** Die and the trap reveals its true form, and the bubble flips: *😈 u/meera_k conned you* or *😇 u/rahul saved you*. Your memory carries across your three attempts; the fastest escape goes on the daily leaderboard.
-- **Become a Ghost.** Out of lives? You now see the maze's real traps and write the whispers for everyone who plays after you — truth or lie, your choice.
+- **Become a Ghost.** Out of lives? You now see the maze's real traps and get exactly one whisper: pick the one trap that matters most and tell the next players the truth or a lie, your choice.
 - **Daily titles.** Each maze crowns a 😇 **Saviour** (most players saved) and a 😈 **Con Artist** (most players conned), shown on the feed card, the result card and the stickied comment.
 - **One end card.** Time, lives, rank, *who you trusted*, today's titles, **Share to comments** (spoiler-free), **Join the subreddit**, streak.
 

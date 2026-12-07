@@ -1,4 +1,5 @@
-// Ghost mode (spec 6.2): glide trap to trap, see the truth, leave a whisper (truth or lie). All pictograms.
+// Ghost mode (spec 6.2): glide trap to trap, see the truth, leave ONE whisper (truth or lie) on the trap
+// of your choice: skip traps to look around, the first whisper ends the tour. All pictograms.
 import type { GhostMazeResponse } from '../../shared/api';
 import type { Trap } from '../../shared/maze/types';
 import { correctAction, TRAP_LABEL, TRAP_TYPES, type TrapType } from '../../shared/rules';
@@ -83,7 +84,8 @@ export const runGhost = async (d: GhostDeps): Promise<void> => {
   }
 
   const done = new Set(data.done);
-  const todo: Trap[] = data.traps.filter((t) => !done.has(t.id));
+  // One whisper per ghost per maze: once it is placed there is nothing left to do but the summary.
+  const todo: Trap[] = done.size > 0 ? [] : data.traps;
   const total = data.traps.length;
   let truths = 0;
   let lies = 0;
@@ -149,6 +151,7 @@ export const runGhost = async (d: GhostDeps): Promise<void> => {
       await wait(560);
     }
     await dismiss(panel, 180);
+    if (claim) break;
   }
 
   paintDots(-1);
