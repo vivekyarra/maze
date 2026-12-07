@@ -313,6 +313,9 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     onTurn: (d) => {
       if (canAct()) runner?.swipeTurn(d);
     },
+    onTurnBack: () => {
+      if (canAct()) runner?.turnBack();
+    },
     onJump: () => {
       if (canAct()) runner?.doAction('jump');
     },
@@ -1202,6 +1205,9 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       runner.setMode(m);
       // tell the HUD: its buttons toggle on the mode it was last told about (tap Run again = stop)
       callbacks.onMoveModeChange(m, runner.isHolding());
+    },
+    turnBack: () => {
+      if (canAct()) runner?.turnBack();
     },
     getMoveMode: () => runner?.getMode() ?? 'stop',
     setPaused: (p) => {

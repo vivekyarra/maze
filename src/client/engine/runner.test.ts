@@ -80,4 +80,37 @@ describe('runner', () => {
     assert.equal(r.speed(), 0);
     assert.deepEqual(r.cell(), { x: 0, y: 4 });
   });
+
+  it('turns back anywhere mid-corridor and walks back the way it came', () => {
+    const { grid, traps, exit } = corridor();
+    const log: string[] = [];
+    let turned = '';
+    const r = createRunner(grid, traps, exit, { ...events(log), turned: (k) => (turned = k) });
+    r.reset({ x: 0, y: 4 }, 0);
+    r.setMode('walk');
+    run(r, 0.45); // part-way into the corridor, nowhere near a dead end
+    const before = r.visual();
+    const y0 = before.y;
+    r.turnBack();
+    assert.equal(turned, 'reverse');
+    assert.equal(r.dir(), 2);
+    const snap = r.takeSnap();
+    assert.ok(Math.abs(snap.x) < 1e-9 && Math.abs(snap.y) < 1e-9, 'no jump in position');
+    run(r, 0.3);
+    assert.ok(r.visual().y > y0, 'moving back south');
+    assert.ok(!log.some((l) => l.startsWith('enterTrap')));
+  });
+
+  it('refuses to turn back while crossing a trap', () => {
+    const { grid, traps, exit } = corridor();
+    let entered = false;
+    let turned = '';
+    const r = createRunner(grid, traps, exit, { ...events([], { enterTrap: () => (entered = true) }), turned: (k) => (turned = k) });
+    r.reset({ x: 0, y: 4 }, 0);
+    r.setHold(true, false);
+    for (let i = 0; i < 600 && !entered; i++) r.update(1 / 60);
+    r.turnBack();
+    assert.equal(turned, '');
+    assert.equal(r.dir(), 0);
+  });
 });
