@@ -1,10 +1,12 @@
 // Server-side validation helpers (also usable by tests / client for sanity checks).
 import {
   RUN_SPEED,
+  TEACHING_TRAPS,
   TRAP_TYPES,
   isMeaningfulDisguise,
   type TrapType,
 } from '../rules';
+import { shortestRoute, type QualityMaze } from './quality';
 import { DX, DY, isOpen, type Cell, type Dir, type Trap } from './types';
 import { Rng } from './rng';
 
@@ -91,7 +93,32 @@ export const minPossibleMs = (steps: number): number =>
  * The house spirit's claim for a trap: 50% truthful (seeded by seed + trap id). A lie is always a
  * meaningful lie (it flips the required action).
  */
-export const houseClaim = (seed: string, trap: Trap): TrapType => {
+/** Ids of the first `TEACHING_TRAPS` traps along the shortest route, in walking order. */
+export const teachingTrapIds = (maze: QualityMaze): Set<number> => {
+  const route = shortestRoute(maze);
+  const at = new Map(route.map((c, i) => [c, i]));
+  const onRoute = maze.traps
+    .filter((t) => at.has(t.y * maze.size + t.x))
+    .sort(
+      (a, b) =>
+        (at.get(a.y * maze.size + a.x) ?? 0) -
+        (at.get(b.y * maze.size + b.x) ?? 0)
+    );
+  return new Set(onRoute.slice(0, TEACHING_TRAPS).map((t) => t.id));
+};
+
+/**
+ * The house spirit's claim when a trap has no real whispers. It tells the truth on the teaching traps
+ * and on a disguised trap (so the one trap whose look lies is where trusting a ghost pays off); on the
+ * other traps it is seeded 50/50 truth or a meaningful lie.
+ */
+export const houseClaim = (
+  seed: string,
+  maze: QualityMaze,
+  trap: Trap
+): TrapType => {
+  if (trap.looks !== trap.real || teachingTrapIds(maze).has(trap.id))
+    return trap.real;
   const rng = new Rng(`${seed}|house|${trap.id}`);
   if (rng.chance(0.5)) return trap.real;
   const lies = TRAP_TYPES.filter((t) => isMeaningfulDisguise(trap.real, t));

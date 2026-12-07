@@ -78,7 +78,7 @@ The core feeling: *"u/rahul says it's thorns. It looks like fire. Do I trust a s
 - Because fire and hole share the same action (jump), a fire↔hole disguise wouldn't fool anyone. The generator therefore uses **meaningful disguises only**:
   - looks Fire or Hole → really **Thorns** (jumping kills)
   - looks Thorns → really **Fire** or **Hole** (rolling kills)
-- Daily maze: **~50% of traps disguised**, chosen by the seeded RNG.
+- Daily maze: **~10% of traps disguised**: exactly one, on the route, chosen by the seeded RNG. The first three traps on the route are always honest and teach the moves (first fire = jump, then thorns = roll).
 - After you die, that trap is **revealed** (true form shown) — but only for the rest of that attempt's death screen; the next attempt starts fresh (you remember it yourself — that's the skill/memory across your 3 lives).
 
 ### 4.5 Maze size & pacing (daily maze)
@@ -145,7 +145,7 @@ The core feeling: *"u/rahul says it's thorns. It looks like fire. Do I trust a s
   - When a runner starts an attempt, the server assigns, for each trap, the **next unused comment** (excluding the runner's own comments).
   - **A comment counts as "used" as soon as it is shown to one runner** (assigned = seen).
   - When all comments on a trap are used, **reuse**: assign the comment with the fewest views (never the runner's own).
-  - If a trap has **no ghost comments at all**, show a bubble from a clearly labelled **house spirit** — `🕯 The Old Keeper (game character)` — whose claim is truthful 50% of the time (seeded). House spirits are never presented as real users and vanish as soon as real comments exist.
+  - If a trap has **no ghost comments at all**, show a bubble from a clearly labelled **house spirit** — `🕯 The Old Keeper (game character)` — whose claim is always truthful on the first three route traps and on the disguised trap, and truthful 50% of the time (seeded) elsewhere. House spirits are never presented as real users and vanish as soon as real comments exist.
 - Runners **never see their own comments**.
 
 ### 6.4 Ghost outcomes & daily titles
@@ -179,7 +179,7 @@ The core feeling: *"u/rahul says it's thorns. It looks like fire. Do I trust a s
 
 ## 9. Player-made mazes (STRETCH — build after the daily game is polished)
 - **Maze Builder** (top-down editor, unlocked after finishing or using all lives on today's maze): 9×9 to 13×13 grid. Tools: wall, start, exit, trap (choose **real type** + **looks-like type**), eraser.
-- **50/50 rule:** exactly half of the builder's traps must be disguised (looks ≠ real, meaningful disguises only, see 4.4); requires an even number of traps (4–16). Publish button stays disabled with a live counter ("3 honest · 2 disguised — make them equal").
+- **10% rule:** about 10% of the builder's traps may be disguised (looks ≠ real, meaningful disguises only, see 4.4): at least 1 and at most `max(1, round(traps / 10))`, never among the first three traps on the route. Traps 4–16. Publish button stays disabled with a live icon counter until the rule holds.
 - **Must beat your own maze once** (normal play mode, no bubbles) to publish.
 - Builder may leave **their own bubbles** on their traps (truth or lie).
 - Publishing creates a new Reddit post: **"Trust Me: {maze name} by u/{builder}"** playable by anyone, with 3 lives per player per day, ghosts and bubbles exactly like the daily maze.
@@ -308,7 +308,7 @@ user:{uid}                               -> hash {name, streak, bestStreak, last
 | POST | `/api/ghost/comment` | `{mazeId, trapId, claim}` → stored; `isTrue` computed server-side |
 | POST | `/api/share` | post the spoiler-free result comment as the user (explicit tap only) |
 | POST | `/api/subscribe` | subscribe the user (explicit tap only) |
-| POST | `/api/builder/publish` | (stretch) validate 50/50 + solved proof → create maze + post |
+| POST | `/api/builder/publish` | (stretch) validate the 10% disguise rule + solved proof → create maze + post |
 
 ### 14.6 devvit.json essentials
 ```json
@@ -345,7 +345,7 @@ Validate against `node_modules/@devvit/shared-types/schemas/config-file.v1.json`
 
 ## 16. Testing
 - `npm run build`, `npm run test:types`, `npm run lint` pass.
-- Unit tests (`npm run test:unit`): maze generator determinism & solvability; traps never adjacent/at junctions; ~50% meaningful disguises; bubble queue (first-come order, seen = used, reuse by fewest views, never own, house spirit fallback); trap resolution table; saved/conned counting; finish validation; lives never exceed 3.
+- Unit tests (`npm run test:unit`): maze generator determinism & solvability; traps never adjacent/at junctions; ~10% meaningful disguises (one per daily maze); bubble queue (first-come order, seen = used, reuse by fewest views, never own, house spirit fallback); trap resolution table; saved/conned counting; finish validation; lives never exceed 3.
 - Manual via `npm run dev` (devvit playtest) on phone (Reddit iOS/Android app) and desktop: dual touch (hold + swipe), glass buttons toggle, turning buffer, first-run hints, death → result → try again → ghost mode → bubbles appear for a second account.
 
 ---

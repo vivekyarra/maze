@@ -21,9 +21,18 @@ export const RUN_SPEED = 4.0;
 /** The action must be performed within this many cells before the trap cell's near edge. */
 export const ACTION_WINDOW = 0.8;
 
-/** Minimum / maximum traps in a generated daily maze (always even so disguises split 50/50). */
+/** Minimum / maximum traps in a generated daily maze. */
 export const MIN_TRAPS = 8;
 export const MAX_TRAPS = 10;
+
+/** Disguised traps per daily maze (about 10%): one, always on the route, after the teaching traps. */
+export const DISGUISED_TRAPS = 1;
+
+/**
+ * The first traps on the route teach the game: always honest, the first looks like fire (jump), the
+ * second like thorns (roll), and the house spirit tells the truth on them.
+ */
+export const TEACHING_TRAPS = 3;
 
 /**
  * Bubbles are readable from this many cells away: the whole 12+ cell straight approach every trap gets
