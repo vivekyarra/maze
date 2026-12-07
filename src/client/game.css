@@ -395,17 +395,6 @@ body {
   gap: 14px;
   pointer-events: auto;
 }
-/* Turn back: bottom-left, mirrored from the walk/run stack, a little smaller. */
-.back-dock {
-  position: absolute;
-  left: max(14px, calc(var(--safe-l) + 8px));
-  bottom: max(22px, calc(var(--safe-b) + 10px));
-  pointer-events: auto;
-}
-.move-btn.back-btn {
-  width: clamp(60px, 16cqw, 72px);
-  height: clamp(60px, 16cqw, 72px);
-}
 .move-btn {
   position: relative;
   width: clamp(72px, 20cqw, 88px);
@@ -631,6 +620,29 @@ body {
   50% {
     transform: translateX(22px) rotate(10deg);
   }
+}
+.swipe-u {
+  width: 84px;
+}
+.swipe-u .g-hand {
+  left: 23px;
+  animation: g-swipe-u 1.6s ease-in-out infinite;
+}
+/* a U-turn stroke: out to one side and straight back */
+@keyframes g-swipe-u {
+  0%,
+  100% {
+    transform: translateX(-22px) rotate(-10deg);
+  }
+  45% {
+    transform: translate(24px, 10px) rotate(12deg);
+  }
+  70% {
+    transform: translate(-6px, 16px) rotate(-4deg);
+  }
+}
+.g-gap {
+  width: 14px;
 }
 .swipe-up .g-hand {
   animation: g-swipe-up 1.3s var(--ease-out) infinite;
@@ -1938,14 +1950,6 @@ body.ghosting .stage::after {
     width: 92px;
     height: 92px;
   }
-  .back-dock {
-    left: max(28px, calc(var(--safe-l) + 8px));
-    bottom: max(32px, calc(var(--safe-b) + 16px));
-  }
-  .move-btn.back-btn {
-    width: 76px;
-    height: 76px;
-  }
   .hint {
     top: calc(max(16px, var(--safe-t)) + 58px);
   }
@@ -1963,9 +1967,6 @@ body.ghosting .stage::after {
   .move-controls {
     flex-direction: row-reverse;
     align-items: flex-end;
-    bottom: max(14px, calc(var(--safe-b) + 8px));
-  }
-  .back-dock {
     bottom: max(14px, calc(var(--safe-b) + 8px));
   }
   .ready {

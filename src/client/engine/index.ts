@@ -293,11 +293,18 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   };
   const canAct = (): boolean => inputEnabled && !ghost && running && !!runner;
 
+  let strokeFrom: Dir | null = null;
   const pointer = createPointerInput(renderer.domElement, {
     onSwipe: (d) => {
       if (!canAct() || !runner) return;
-      if (d === 'left' || d === 'right') runner.swipeTurn(d);
-      else runner.doAction(d === 'up' ? 'jump' : 'roll');
+      if (d === 'left' || d === 'right') {
+        // a 'back' from the same stroke (long or U-shaped swipe) turns round from this heading
+        strokeFrom = runner.dir();
+        runner.swipeTurn(d);
+      } else if (d === 'back') {
+        runner.turnBack(strokeFrom ?? undefined);
+        strokeFrom = null;
+      } else runner.doAction(d === 'up' ? 'jump' : 'roll');
     },
     onHoldChange: (h) => {
       pointerHold = h;
@@ -1205,9 +1212,6 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       runner.setMode(m);
       // tell the HUD: its buttons toggle on the mode it was last told about (tap Run again = stop)
       callbacks.onMoveModeChange(m, runner.isHolding());
-    },
-    turnBack: () => {
-      if (canAct()) runner?.turnBack();
     },
     getMoveMode: () => runner?.getMode() ?? 'stop',
     setPaused: (p) => {

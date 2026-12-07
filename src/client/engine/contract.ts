@@ -66,8 +66,6 @@ export type Engine = {
   /** Flip a trap's bubble to its 😇/😈 verdict (after resolveTrap). */
   showVerdict: (verdict: TrapVerdict) => void;
   setMoveMode: (mode: MoveMode) => void;
-  /** Turn round on the spot, anywhere in the maze (not while crossing a trap). */
-  turnBack: () => void;
   getMoveMode: () => MoveMode;
   setPaused: (paused: boolean) => void;
   /** Disable all player input (result card open etc). */
