@@ -13,7 +13,7 @@ Every daily puzzle asks *"can you solve it?"*. We wanted one that asks *"who do 
 
 ## What it does
 - **One maze a day, the same for everyone.** A new post appears at 00:01 UTC with a freshly generated 11×11 maze ("The Crooked Mile", "The Liar's Walk"…).
-- **Three traps, two moves.** 🔥 Fire and ⚫ Holes need a **jump** (swipe up). 🌿 Thorns need a **roll** (swipe down). But half of the traps are wearing a disguise: a "fire" may really be thorns. There are no tells — disguised traps are pixel-identical.
+- **Three traps, two moves.** 🔥 Fire and ⚫ Holes need a **jump** (swipe up). 🌿 Thorns need a **roll** (swipe down). But one trap in each maze wears a disguise: a "fire" may really be thorns. There are no tells — the disguised trap is pixel-identical. The first three traps are always honest, so you learn the moves before the maze starts lying.
 - **Ghost whispers.** Above every trap floats a speech bubble from a real Redditor: *"u/meera_k: it's thorns!"*. They know the truth. Do you trust them?
 - **3 lives = 3 attempts.** Die and the trap reveals its true form, and the bubble flips: *😈 u/meera_k conned you* or *😇 u/rahul saved you*. Your memory carries across your three attempts; the fastest escape goes on the daily leaderboard.
 - **Become a Ghost.** Out of lives? You now see the maze's real traps and write the whispers for everyone who plays after you — truth or lie, your choice.
@@ -38,6 +38,6 @@ Every daily puzzle asks *"can you solve it?"*. We wanted one that asks *"who do 
 - Zero tutorial screens: the first 20 seconds teach everything with one-line contextual hints.
 
 ## What's next
-- Player-built mazes with a 50/50 honest/disguised rule.
+- Player-built mazes with the same 10% disguise rule.
 - Rotating themes (Hedge Maze, Desert Ruins, Night Garden).
 - Weekly Saviour / Con Artist flair.

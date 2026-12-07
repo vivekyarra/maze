@@ -323,7 +323,7 @@ describe('bubble queue', () => {
       assert.equal(b.username, HOUSE_NAME);
       const trap = maze.traps[b.trapId];
       assert.ok(trap);
-      assert.equal(b.claim, houseClaim(maze.id, trap));
+      assert.equal(b.claim, houseClaim(maze.id, maze, trap));
     }
     await env.game.seedComment(maze, player('ghost'), 2, claim(maze, 2));
     const second = await env.game.startAttempt(maze, player('r2'));

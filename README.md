@@ -23,7 +23,7 @@ A clean run takes about 35 seconds at a sprint, about a minute at a walk (17×17
 ## How it works
 
 - **Server-held secrets.** Each maze is generated on the server from the date. Runners only receive what traps *look like*. The server resolves each trap the moment you step into it, so DevTools can't reveal the answer.
-- **Fair lies.** A disguise only flips the required move (fire ↔ thorns, hole ↔ thorns). Half the traps are honest and half are disguised, so a trap's look carries no information.
+- **Fair lies.** A disguise only flips the required move (fire ↔ thorns, hole ↔ thorns). About 10% of traps are disguised (one per daily maze, never among the first three on the route), so most of the maze is what it looks like and the disguised trap is where trusting a ghost pays off.
 - **Anti-cheat finish.** The client sends the path it walked. The server checks it against the walls, checks every trap was survived in this attempt, and checks the time is physically possible.
 - **Ghost queue.** Each whisper goes to the next runner who hasn't seen it, and you never see your own. Each day crowns a 😇 Saviour and a 😈 Con Artist.
 - **No external assets.** The 3D world (three.js), textures, the mascot Pebble, and all sounds are generated in code.

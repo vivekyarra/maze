@@ -22,14 +22,17 @@ import {
   distancesFrom,
   houseClaim,
   minPossibleMs,
+  teachingTrapIds,
   validatePath,
 } from '../../shared/maze/validate';
 import {
   BUBBLE_RANGE,
+  DISGUISED_TRAPS,
   GRID_SIZE,
   MAX_TRAPS,
   MIN_TRAPS,
   RUN_SPEED,
+  TEACHING_TRAPS,
   WALK_SPEED,
   isMeaningfulDisguise,
 } from '../../shared/rules';
@@ -192,35 +195,41 @@ describe('generateMaze', () => {
     assert.ok(both2 / total > 0.15, `2-cell approach share ${both2 / total}`);
   });
 
-  it('disguises exactly half of the traps, only meaningfully, with no information in the look', () => {
-    let looksThorns = 0;
-    let looksThornsReal = 0;
-    let looksJump = 0;
-    let looksJumpRealThorns = 0;
+  it('disguises exactly one route trap, meaningfully, after honest teaching traps (fire, then thorns)', () => {
+    let disguisedLooksThorns = 0;
     for (const seed of SEEDS) {
       const m = generateMaze(seed);
       const disguised = m.traps.filter((t) => t.looks !== t.real);
-      assert.equal(disguised.length * 2, m.traps.length);
-      for (const t of disguised)
-        assert.ok(isMeaningfulDisguise(t.real, t.looks));
+      assert.equal(disguised.length, DISGUISED_TRAPS, seed);
+      assert.ok(disguised.every((t) => isMeaningfulDisguise(t.real, t.looks)));
       // fire <-> hole swaps never appear
       assert.ok(
         m.traps.every(
           (t) => t.looks === t.real || isMeaningfulDisguise(t.real, t.looks)
         )
       );
-      for (const t of m.traps) {
-        if (t.looks === 'thorns') {
-          looksThorns++;
-          if (t.real === 'thorns') looksThornsReal++;
-        } else {
-          looksJump++;
-          if (t.real === 'thorns') looksJumpRealThorns++;
-        }
+      const route = shortestPath(m);
+      const at = new Map(route.map((c, i) => [`${c.x},${c.y}`, i]));
+      const onRoute = m.traps
+        .filter((t) => at.has(`${t.x},${t.y}`))
+        .sort(
+          (a, b) =>
+            (at.get(`${a.x},${a.y}`) ?? 0) - (at.get(`${b.x},${b.y}`) ?? 0)
+        );
+      assert.equal(onRoute[0]?.looks, 'fire', seed);
+      assert.equal(onRoute[0]?.real, 'fire', seed);
+      assert.equal(onRoute[1]?.looks, 'thorns', seed);
+      assert.equal(onRoute[1]?.real, 'thorns', seed);
+      for (const t of onRoute.slice(0, TEACHING_TRAPS))
+        assert.equal(t.looks, t.real, seed);
+      for (const t of disguised) {
+        assert.ok(onRoute.indexOf(t) >= TEACHING_TRAPS, seed);
+        if (t.looks === 'thorns') disguisedLooksThorns++;
       }
     }
-    assert.equal(looksThornsReal / looksThorns, 0.5);
-    assert.equal(looksJumpRealThorns / looksJump, 0.5);
+    // Both kinds of disguise happen.
+    const share = disguisedLooksThorns / SEEDS.length;
+    assert.ok(share > 0.3 && share < 0.7, String(share));
   });
 
   it('uses both fire and hole and gives each maze a name', () => {
@@ -306,19 +315,26 @@ describe('validatePath / minPossibleMs / houseClaim', () => {
     assert.ok(ms > (40 / RUN_SPEED) * 1000 * 0.8);
   });
 
-  it('house spirit is seeded, ~50% truthful, and its lies are meaningful', () => {
+  it('house spirit is seeded, truthful on teaching and disguised traps, ~50% elsewhere, lies meaningful', () => {
     let truthful = 0;
     let n = 0;
     for (const seed of SEEDS) {
-      for (const t of generateMaze(seed).traps) {
-        const claim = houseClaim(seed, t);
-        assert.equal(claim, houseClaim(seed, t));
+      const m = generateMaze(seed);
+      const teaching = teachingTrapIds(m);
+      assert.equal(teaching.size, TEACHING_TRAPS);
+      for (const t of m.traps) {
+        const claim = houseClaim(seed, m, t);
+        assert.equal(claim, houseClaim(seed, m, t));
+        if (teaching.has(t.id) || t.looks !== t.real) {
+          assert.equal(claim, t.real, seed);
+          continue;
+        }
         n++;
         if (claim === t.real) truthful++;
         else assert.ok(isMeaningfulDisguise(t.real, claim));
       }
     }
-    assert.ok(truthful / n > 0.45 && truthful / n < 0.55, `${truthful / n}`);
+    assert.ok(truthful / n > 0.43 && truthful / n < 0.57, `${truthful / n}`);
   });
 });
 
@@ -472,11 +488,11 @@ describe('maze quality gate', () => {
         metrics.firstTrapAfterTurn,
         (afterTurn.get(metrics.firstTrapAfterTurn) ?? 0) + 1
       );
-      // Still 8-10 traps, half of them meaningfully disguised.
+      // Still 8-10 traps, one of them meaningfully disguised.
       assert.ok(m.traps.length >= MIN_TRAPS && m.traps.length <= MAX_TRAPS);
       assert.equal(
-        m.traps.filter((t) => isMeaningfulDisguise(t.real, t.looks)).length * 2,
-        m.traps.length
+        m.traps.filter((t) => isMeaningfulDisguise(t.real, t.looks)).length,
+        DISGUISED_TRAPS
       );
     }
     // "Right after": every first trap sits where its approach is complete (12-13 cells).
@@ -965,9 +981,9 @@ describe('runner-style mazes: long lanes, traps seen 3 s ahead', () => {
           !(looks[i] === looks[i - 1] && looks[i] === looks[i - 2]),
           `${seed}: ${looks.join(',')}`
         );
-      // The disguise split is untouched: exactly half disguised, all meaningfully.
+      // The disguise count is untouched: exactly one, meaningful.
       const disguised = m.traps.filter((t) => t.looks !== t.real);
-      assert.equal(disguised.length * 2, m.traps.length, seed);
+      assert.equal(disguised.length, DISGUISED_TRAPS, seed);
       assert.ok(disguised.every((t) => isMeaningfulDisguise(t.real, t.looks)));
     });
   });

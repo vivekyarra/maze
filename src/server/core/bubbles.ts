@@ -51,7 +51,7 @@ export const createBubbles = (store: Store): Bubbles => {
     commentId: `house:${trap.id}`,
     ghostUid: null,
     username: HOUSE_NAME,
-    claim: houseClaim(maze.id, trap),
+    claim: houseClaim(maze.id, maze, trap),
     isHouse: true,
   });
 

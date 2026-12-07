@@ -5,7 +5,12 @@
 // then the rest of the grid is grown as straight-biased branches and dead ends hanging off the route,
 // a few loops are added where they cannot shortcut the route, and off-route traps go into long
 // straight branches with the same approach rule.
-import { GRID_SIZE, type TrapType } from '../rules';
+import {
+  DISGUISED_TRAPS,
+  GRID_SIZE,
+  TEACHING_TRAPS,
+  type TrapType,
+} from '../rules';
 import {
   DX,
   DY,
@@ -56,7 +61,7 @@ const ROUTE_NODES = 600;
  */
 const TRAP_RUN_KEY = 0.05;
 const CONNECTOR_KEY = 0.1;
-/** Shuffles of the disguise categories tried to get look variety along the route. */
+/** Draws of the trap types tried to get look variety along the route. */
 const LOOK_TRIES = 64;
 
 const ADJECTIVES: readonly string[] = [
@@ -500,57 +505,46 @@ const addLoops = (
   return added >= minLoops;
 };
 
-type Category =
-  'honestThorns' | 'honestJump' | 'thornsLooksJump' | 'jumpLooksThorns';
-
-/**
- * Honest thorns (a) = disguised jump-type that looks thorns (d); honest jump-type (b) = disguised thorns
- * that looks jump-type (c). That makes P(real = thorns | looks) exactly 1/2 for both apparent kinds, and
- * exactly half of all traps disguised.
- */
-const buildCategories = (n: number, rng: Rng): Category[] => {
-  const half = n / 2;
-  const a = rng.chance(0.5) ? Math.floor(half / 2) : Math.ceil(half / 2);
-  const b = half - a;
-  const cats: Category[] = [];
-  for (let i = 0; i < a; i++) cats.push('honestThorns', 'jumpLooksThorns');
-  for (let i = 0; i < b; i++) cats.push('honestJump', 'thornsLooksJump');
-  return rng.shuffle(cats);
-};
-
 const jumpType = (rng: Rng): TrapType => (rng.chance(0.5) ? 'fire' : 'hole');
 
-const typesFor = (
-  cat: Category,
-  rng: Rng
-): { looks: TrapType; real: TrapType } => {
-  switch (cat) {
-    case 'honestThorns':
-      return { looks: 'thorns', real: 'thorns' };
-    case 'honestJump': {
-      const t = jumpType(rng);
-      return { looks: t, real: t };
-    }
-    case 'thornsLooksJump':
-      return { looks: jumpType(rng), real: 'thorns' };
-    case 'jumpLooksThorns':
-      return { looks: 'thorns', real: jumpType(rng) };
-  }
+/** A disguise that flips the action: thorns that look like fire/hole, or fire/hole that look like thorns. */
+const disguised = (rng: Rng): { looks: TrapType; real: TrapType } =>
+  rng.chance(0.5)
+    ? { looks: jumpType(rng), real: 'thorns' }
+    : { looks: 'thorns', real: jumpType(rng) };
+
+const honest = (rng: Rng): { looks: TrapType; real: TrapType } => {
+  const t: TrapType = rng.chance(0.5) ? 'thorns' : jumpType(rng);
+  return { looks: t, real: t };
 };
 
 /**
- * Trap types for traps in walking order: the 50/50 disguise split, re-drawn (bounded) until the
- * on-route traps (`onRoute[i]`) show every look and never the same look three times in a row.
+ * Trap types for traps in walking order (`onRoute[i]`: is trap i on the route). Most traps are honest:
+ * the first two on the route teach the moves (fire = jump, then thorns = roll), the first
+ * TEACHING_TRAPS on the route are never disguised, and exactly DISGUISED_TRAPS route traps after them
+ * are. Re-drawn (bounded) until the route shows every look and never the same look three times in a row.
  */
 const assignTypes = (
   onRoute: readonly boolean[],
   rng: Rng,
   maxSameLookRun: number
 ): { looks: TrapType; real: TrapType }[] | null => {
+  const routeIdx = onRoute.flatMap((on, i) => (on ? [i] : []));
+  // Small (non-daily) grids may have too few route traps: the disguise then takes the last one(s).
+  const candidates = routeIdx.slice(
+    Math.max(0, Math.min(TEACHING_TRAPS, routeIdx.length - DISGUISED_TRAPS))
+  );
+  if (candidates.length < DISGUISED_TRAPS) return null;
   for (let t = 0; t < LOOK_TRIES; t++) {
-    const types = buildCategories(onRoute.length, rng).map((c) =>
-      typesFor(c, rng)
-    );
+    const pick = new Set(rng.shuffle(candidates).slice(0, DISGUISED_TRAPS));
+    const types = onRoute.map((_, i) => {
+      if (pick.has(i)) return disguised(rng);
+      if (i === routeIdx[0])
+        return { looks: 'fire' as TrapType, real: 'fire' as TrapType };
+      if (i === routeIdx[1])
+        return { looks: 'thorns' as TrapType, real: 'thorns' as TrapType };
+      return honest(rng);
+    });
     const looks = types
       .filter((_, i) => onRoute[i] === true)
       .map((x) => x.looks);
