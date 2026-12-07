@@ -6,9 +6,9 @@ Deadline: **Dec 8, 2026, 6:00 PM PST** (Dec 9, 7:30 AM IST).
 - [ ] Create **r/TrustMeMaze** (or the closest free variant) — public.
 - [ ] Banner + icon: screenshot of the splash card art / Pebble in the maze.
 - [ ] Pinned text post "How to play" (3 lines):
-  1. Hold or tap 🚶 to walk, swipe ⬅ ➡ to turn.
-  2. 🔥⚫ swipe ⬆ to jump · 🌿 swipe ⬇ to roll — but traps lie about what they are.
-  3. Ghost bubbles are real players. Out of lives? Become a ghost and whisper back.
+  1. Hold or tap 🚶 to walk, swipe ⬅ ➡ to turn, a U-turn stroke to turn round.
+  2. 🔥🕳️ swipe ⬆ to jump · 🌿 swipe ⬇ to roll. One trap a day lies about what it is.
+  3. Ghost bubbles are real players. Out of lives? Become a ghost and leave one whisper.
 
 ## 2. Upload + playtest (never `npm run launch` — it is disabled on purpose)
 ```bash
@@ -28,7 +28,7 @@ npx devvit playtest r/TrustMeMaze
 - [ ] Mod menu → **Trust Me: create today's maze post** (idempotent) if no daily post exists.
 
 ## 3. Real ghosts before judging (critical)
-- [ ] ~3 days before the deadline, share the **demo post** with 20–40 real players (friends, r/Devvit Feedback Friday, r/GamesOnReddit).
+- [ ] Bubbles only come from real players: a fresh maze has none until people play. Before judging, share the **demo post** with as many real players as you can (friends, r/Devvit Feedback Friday, r/GamesOnReddit).
 - [ ] Ask them to use their 3 lives and then **Become a Ghost** (truth or lie — both are fun).
 - [ ] Check that bubbles show real usernames on a second account.
 
