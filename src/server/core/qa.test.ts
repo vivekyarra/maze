@@ -138,7 +138,7 @@ describe('resume after reload', () => {
     await env.game.share(maze, p, async (text) => {
       posted = text;
     });
-    assert.match(posted, /have not escaped yet/);
+    assert.match(posted, /^🧱 Trust Me · Demo — (🔥|🕳️|🌿) got me · (❤️)+ left/);
   });
 });
 

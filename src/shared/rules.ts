@@ -60,7 +60,7 @@ export const TRAP_LABEL: Record<TrapType, string> = {
 
 export const TRAP_EMOJI: Record<TrapType, string> = {
   fire: '🔥',
-  hole: '⚫',
+  hole: '🕳️',
   thorns: '🌿',
 };
 

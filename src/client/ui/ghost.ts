@@ -1,5 +1,6 @@
-// Ghost mode (spec 6.2): glide trap to trap, see the truth, leave ONE whisper (truth or lie) on the trap
-// of your choice: skip traps to look around, the first whisper ends the tour. All pictograms.
+// Ghost mode (spec 6.2): glide trap to trap, see each one live as what it really is, leave ONE whisper
+// (truth or lie) on the trap of your choice: the arrow moves on to the next trap, the first whisper ends
+// the tour. The box at the side holds a heading and the three names, nothing else.
 import type { GhostMazeResponse } from '../../shared/api';
 import type { Trap } from '../../shared/maze/types';
 import { correctAction, TRAP_LABEL, TRAP_TYPES, type TrapType } from '../../shared/rules';
@@ -20,15 +21,11 @@ export type GhostDeps = {
   onDone: () => void;
 };
 
-type Tag = { cls: 'truth' | 'lie' | 'fib'; icon: 'halo' | 'horns' | 'meh'; say: string };
-const tagFor = (claim: TrapType, real: TrapType): Tag =>
-  claim === real
-    ? { cls: 'truth', icon: 'halo', say: 'truth' }
-    : correctAction(claim) !== correctAction(real)
-      ? { cls: 'lie', icon: 'horns', say: 'lie' }
-      : { cls: 'fib', icon: 'meh', say: 'harmless fib' };
+/** How a whisper reads against the real trap (the end summary counts truths and lies). */
+const tagFor = (claim: TrapType, real: TrapType): 'truth' | 'lie' | 'fib' =>
+  claim === real ? 'truth' : correctAction(claim) !== correctAction(real) ? 'lie' : 'fib';
 
-const count = (icon: 'bubble' | 'halo' | 'horns' | 'ghost', n: number, label: string): HTMLElement =>
+const count = (icon: 'bubble' | 'halo' | 'horns', n: number, label: string): HTMLElement =>
   h('span', { class: `chip g-count ${icon}`, attrs: { 'aria-label': `${n} ${label}` } }, [ico(icon), String(n)]);
 
 export const runGhost = async (d: GhostDeps): Promise<void> => {
@@ -44,10 +41,8 @@ export const runGhost = async (d: GhostDeps): Promise<void> => {
   hud.append(h('div', { class: 'ghost-top' }, [mapFrame, dots, exitBtn]));
   shield(hud);
   d.host.append(hud);
-  document.body.classList.add('ghosting');
   const leave = (): void => {
     hud.remove();
-    document.body.classList.remove('ghosting');
   };
 
   let data: GhostMazeResponse;
@@ -106,28 +101,21 @@ export const runGhost = async (d: GhostDeps): Promise<void> => {
     await d.engine.ghostFocusTrap(trap.id);
     if (quit) break;
 
-    const others = data.whispers[trap.id] ?? 0;
+    const title = h('div', { class: 'gb-title', attrs: { id: 'gb-title' }, text: 'Name it as' });
     const choices = h(
       'div',
       { class: 'claim-grid' },
-      TRAP_TYPES.map((t) => {
-        const tag = tagFor(t, trap.real);
-        return h(
-          'button',
-          { class: `claim ${tag.cls}`, attrs: { type: 'button', 'aria-label': `Whisper ${TRAP_LABEL[t]} (${tag.say})` }, onClick: () => resolveChoice?.(t) },
-          [ico('bubble', 'claim-bg'), ico(t, 'claim-pic'), h('span', { class: `ctag ${tag.cls}` }, [ico(tag.icon)])]
-        );
-      })
+      TRAP_TYPES.map((t) =>
+        h('button', { class: 'claim', attrs: { type: 'button', 'aria-label': `Name it as ${TRAP_LABEL[t]}` }, onClick: () => resolveChoice?.(t) }, [
+          ico('bubble', 'claim-bg'),
+          ico(t, 'claim-pic'),
+        ])
+      )
     );
-    const panel = h('div', { class: 'ghost-panel card' }, [
-      h('div', { class: 'ghost-pebble', svg: pebbleSvg('ghost') }),
-      h('div', { class: 'xray', attrs: { role: 'img', 'aria-label': `Looks like ${TRAP_LABEL[trap.looks]}, really ${TRAP_LABEL[trap.real]}` } }, [
-        h('span', { class: 'xr looks' }, [ico(trap.looks)]),
-        h('span', { class: 'xr-eye' }, [ico('eye')]),
-        h('span', { class: 'xr real' }, [ico(trap.real)]),
-        others > 0 ? count('ghost', others, 'ghosts whispered here') : null,
-      ]),
-      h('div', { class: 'claim-row' }, [choices, iconBtn('next', 'Skip this trap', 'rb sm skip', () => resolveChoice?.(null))]),
+    const panel = h('div', { class: 'ghost-panel card', attrs: { role: 'group', 'aria-labelledby': 'gb-title' } }, [
+      title,
+      choices,
+      iconBtn('next', 'Next trap', 'rb sm skip', () => resolveChoice?.(null)),
     ]);
     shield(panel);
     d.host.append(panel);
@@ -139,12 +127,12 @@ export const runGhost = async (d: GhostDeps): Promise<void> => {
     visited.add(trap.id);
     if (claim) {
       const tag = tagFor(claim, trap.real);
-      if (tag.cls === 'truth') truths++;
+      if (tag === 'truth') truths++;
       else lies++;
       whispers++;
       d.onSfx('bubble');
       panel.classList.add('placed');
-      panel.append(h('div', { class: `placed-pop ${tag.cls}` }, [ico('bubble', 'pp-bg'), ico(claim, 'pp-pic'), ico('check', 'pp-ok')]));
+      panel.append(h('div', { class: 'placed-pop' }, [ico('bubble', 'pp-bg'), ico(claim, 'pp-pic'), ico('check', 'pp-ok')]));
       d.comment(trap.id, claim).catch(() => {
         whispers--;
       });

@@ -926,7 +926,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
   };
 
   const stepTint = (dt: number): void => {
-    const target = ghost ? 1 : 0;
+    // the cool ghost palette belongs to the overview: a trap the ghost is looking at keeps its true colours
+    const target = ghost && focusTrap === null ? 1 : 0;
     if (tint === target) return;
     tint += (target - tint) * damp(4, dt);
     if (Math.abs(tint - target) < 0.002) tint = target;
@@ -962,7 +963,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     const list = maze?.traps;
     for (let i = 0; list && i < list.length; i++) {
       const t = list[i];
-      if (!t || t.looks !== 'fire') continue;
+      // ghost mode draws every trap as what it really is: the light follows the real fires
+      if (!t || (ghost ? (truth?.get(t.id) ?? t.looks) : t.looks) !== 'fire') continue;
       if (truth && truth.get(t.id) !== undefined && death?.trapId === t.id && death.trueType !== 'fire') continue;
       const x = t.x * CELL;
       const z = t.y * CELL;
@@ -1029,7 +1031,8 @@ export const createEngine: CreateEngine = (container, callbacks) => {
     pose.greet = heroTarget === 1;
     if (ghost || glide) {
       stepGhost(dtReal);
-      peek = 0;
+      // standing at a trap: the camera lifts and tips so the live trap shows over Pebble's head
+      peek = ghost && !glide && focusTrap !== null ? 1 : 0;
       if (glide) {
         noClip = true;
         const d = Math.hypot(glide.toX - glide.fromX, glide.toZ - glide.fromZ);
@@ -1238,7 +1241,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       escape = null;
       truth = new Map(ts.map((t) => [t.id, t.real]));
       traps?.resetAll();
-      traps?.setXray(truth);
+      traps?.setTruth(truth);
       mascot.reset();
       mascot.setGhost(true);
       bubbles.setVisible(false);
@@ -1285,7 +1288,7 @@ export const createEngine: CreateEngine = (container, callbacks) => {
       focusTrap = null;
       glide?.resolve();
       glide = null;
-      traps?.setXray(null);
+      traps?.setTruth(null);
       mascot.setGhost(spirit);
       mascot.reset();
       bubbles.setVisible(true);

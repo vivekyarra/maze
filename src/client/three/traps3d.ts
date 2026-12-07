@@ -1,5 +1,5 @@
 // Trap visuals. Disguised traps render exactly like honest ones: only `looks` is used
-// until a death reveal (true type from the server) or ghost x-ray.
+// until a death reveal (true type from the server) or ghost mode (every trap shown as what it really is).
 import {
   AdditiveBlending,
   BufferGeometry,
@@ -51,8 +51,8 @@ export type TrapsView = {
   setWindow: (trapId: number | null) => void;
   /** Death reveal: morph to the true type and pop the "IT WAS ..." label. */
   reveal: (trapId: number, trueType: TrapType) => void;
-  /** Ghost x-ray of true types (pass null to remove). */
-  setXray: (truth: Map<number, TrapType> | null) => void;
+  /** Ghost mode: every trap is drawn live as its TRUE type, no overlay and no marker (pass null to go back to looks). */
+  setTruth: (truth: Map<number, TrapType> | null) => void;
   resetAll: () => void;
   position: (trapId: number) => Vector3 | null;
   /** Adaptive quality: multiplier on the ember rate (0..1). */
@@ -1045,8 +1045,6 @@ type TrapEntry = {
   reveal: Built | null;
   revealT: number;
   label: CanvasSprite | null;
-  xray: Built | null;
-  xrayLabel: CanvasSprite | null;
   emberAcc: number;
   smokeAcc: number;
   revealIsFire: boolean;
@@ -1162,8 +1160,6 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       reveal: null,
       revealT: 0,
       label: null,
-      xray: null,
-      xrayLabel: null,
       emberAcc: 0,
       smokeAcc: 0,
       revealIsFire: false,
@@ -1286,8 +1282,8 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       const near = camD < 14;
       e.root.visible = camD < far;
       if (!e.root.visible) continue;
-      // far level of detail (not in the top-down overview, not once the trap is sprung or x-rayed)
-      const intact = e.reveal === null && e.xray === null && e.looks.obj.visible;
+      // far level of detail (not in the top-down overview, not once the trap is sprung or shown as its true type)
+      const intact = e.reveal === null && e.looks.obj.visible;
       const farK = intact && camPos.y < WALL_H ? smoothstep(FAR_FROM, FAR_FULL, camD) : 0;
       if (e.farPit) {
         e.farPit.visible = farK > 0.02;
@@ -1312,7 +1308,6 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       fadeBuilt(e, e.reveal, clear);
       animateFlames(e.looks.flames, time);
       if (e.reveal) animateFlames(e.reveal.flames, time);
-      if (e.xray) animateFlames(e.xray.flames, time);
       const looksFire = e.looks.obj.visible && e.trap.looks === 'fire' && e.looks.obj.scale.x > 0.5;
       const fireShown = looksFire || (e.reveal !== null && e.revealIsFire);
       if (fireShown) {
@@ -1385,10 +1380,6 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
           e.label.sprite.scale.set(e.label.width * upp * k, e.label.height * upp * k, 1);
         }
       }
-      if (e.xrayLabel) {
-        const upp = unitsPerPixel(camera, viewportH, e.xrayLabel.sprite.getWorldPosition(tmp));
-        e.xrayLabel.sprite.scale.set(e.xrayLabel.width * upp, e.xrayLabel.height * upp, 1);
-      }
     }
     // action window glow
     const target = windowTarget !== null ? 1 : 0;
@@ -1449,29 +1440,24 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
     }
   };
 
-  const setXray = (truth: Map<number, TrapType> | null): void => {
+  /** Past the reveal morph: the true type stands there fully grown, with no burst and no sticker. */
+  const SETTLED = 10;
+  const setTruth = (truth: Map<number, TrapType> | null): void => {
     for (const e of entries.values()) {
-      if (e.xray) {
-        e.root.remove(e.xray.obj);
-        e.xray = null;
-      }
-      if (e.xrayLabel) {
-        group.remove(e.xrayLabel.sprite);
-        e.xrayLabel.dispose();
-        e.xrayLabel = null;
-      }
+      clearReveal(e);
       const real = truth?.get(e.trap.id);
       if (!real) continue;
-      const x = buildType(A, real, true, e.trap.id * 7 + 5, false);
-      x.obj.position.y = 0.02;
-      e.root.add(x.obj);
-      e.xray = x;
-      const lbl = createTrapSticker(real, '#8fd8ff', '#eef9ff', 64);
-      lbl.sprite.position.set(e.root.position.x, 1.3, e.root.position.z);
-      lbl.material.depthTest = false;
-      lbl.sprite.renderOrder = 31;
-      group.add(lbl.sprite);
-      e.xrayLabel = lbl;
+      if (real === e.trap.looks) {
+        e.reveal = e.looks;
+      } else {
+        const r = buildType(A, real, false, e.trap.id * 7 + 3, e.trap.looks === 'hole', e.walls);
+        for (const x of r.extras) x.visible = !lean;
+        e.looks.obj.visible = false;
+        e.root.add(r.obj);
+        e.reveal = r;
+      }
+      e.revealIsFire = real === 'fire';
+      e.revealT = SETTLED;
     }
   };
 
@@ -1482,7 +1468,7 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
       windowTarget = id;
     },
     reveal,
-    setXray,
+    setTruth,
     resetAll: () => {
       for (const e of entries.values()) clearReveal(e);
       windowTarget = null;
@@ -1503,7 +1489,6 @@ export const createTraps = (traps: readonly RunnerTrap[], grid: Grid, additive: 
     dispose: () => {
       for (const e of entries.values()) {
         e.label?.dispose();
-        e.xrayLabel?.dispose();
         for (const m of e.looks.fade) m.dispose();
         if (e.reveal && e.reveal !== e.looks) for (const m of e.reveal.fade) m.dispose();
       }

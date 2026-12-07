@@ -93,7 +93,10 @@ const routes = async (method: string, path: string, body: unknown): Promise<Resp
     state.attempt++;
     state.verdicts = [];
     state.bubbles.clear();
+    // ?bare=1,3 leaves those trap ids without a whisper (an empty-trap death).
+    const bare = new Set((params.get('bare') ?? '').split(',').filter(Boolean).map(Number));
     full.traps.forEach((t, i) => {
+      if (bare.has(t.id)) return;
       const house = i === 4;
       const lie = i % 3 === 1;
       const claim: TrapType = lie ? (correctAction(t.real) === 'jump' ? 'thorns' : 'fire') : t.real;

@@ -245,12 +245,39 @@ export const parseTrapRecord = (v: unknown): TrapRecord | null => {
     : { survived: v['survived'], verdict, at: v['at'] };
 };
 
+/** Reddit usernames we are willing to put in a comment (an u/ mention pings that user). */
+export const USERNAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** The trap that ended a death run and the real player who whispered over it (if any). */
+export type StoredDeath = {
+  /** what the trap really was */
+  real: TrapType;
+  /** the whisperer over that trap: a real Reddit username, never the house spirit */
+  ghost: { name: string; claim: TrapType; honest: boolean } | null;
+};
+
 export type StoredResult = {
   /** latest completed (escaped) attempt summary, used to build the share text */
   escapedMs: number | null;
   livesUsedAtFinish: number;
   conned: string[];
   saved: string[];
+  /** Set when the stored result is a death (escapedMs null). Optional: results stored before it existed lack it. */
+  death?: StoredDeath;
+};
+
+const parseStoredDeath = (v: unknown): StoredDeath | undefined => {
+  if (!isRecord(v) || !isTrapType(v['real'])) return undefined;
+  const g = v['ghost'];
+  const ghost =
+    isRecord(g) &&
+    typeof g['name'] === 'string' &&
+    USERNAME_RE.test(g['name']) &&
+    isTrapType(g['claim']) &&
+    typeof g['honest'] === 'boolean'
+      ? { name: g['name'], claim: g['claim'], honest: g['honest'] }
+      : null;
+  return { real: v['real'], ghost };
 };
 
 export const parseStoredResult = (v: unknown): StoredResult | null => {
@@ -265,7 +292,14 @@ export const parseStoredResult = (v: unknown): StoredResult | null => {
     return null;
   const c = conned.filter((x): x is string => typeof x === 'string');
   const s = saved.filter((x): x is string => typeof x === 'string');
-  return { escapedMs, livesUsedAtFinish, conned: c, saved: s };
+  const result: StoredResult = {
+    escapedMs,
+    livesUsedAtFinish,
+    conned: c,
+    saved: s,
+  };
+  const death = escapedMs === null ? parseStoredDeath(v['death']) : undefined;
+  return death === undefined ? result : { ...result, death };
 };
 
 /** Reads a finite number out of a redis string (hash fields / counters). */

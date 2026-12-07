@@ -6,6 +6,7 @@ import {
   LIVES_PER_DAY,
   isMeaningfulDisguise,
   survives,
+  TRAP_EMOJI,
   type TrapType,
 } from '../../shared/rules';
 import { toRunnerMaze, type MazeFull } from '../../shared/maze/types';
@@ -44,8 +45,10 @@ import {
   parseStoredResult,
   parseTrapRecord,
   toInt,
+  USERNAME_RE,
   type AssignedBubble,
   type AttemptMeta,
+  type StoredDeath,
   type StoredResult,
   type TrapRecord,
 } from './parse';
@@ -173,7 +176,6 @@ const toClientBubble = (b: AssignedBubble): Bubble => ({
   isHouse: b.isHouse,
 });
 
-const USERNAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
 /** Attempt ids we hand out: "a" + base36 time + "-" + hex. Anything else never reaches redis. */
 const ATTEMPT_ID_RE = /^a[0-9a-z]{1,12}-[0-9a-f]{6,32}$/;
 /** How long finish waits for the sticky-comment refresh before answering anyway. */
@@ -313,7 +315,9 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
     state: AttemptState,
     escapedMs: number | null,
     livesUsedNow: number,
-    onlyIfBetter: boolean
+    onlyIfBetter: boolean,
+    /** the trap that just killed the runner (deaths only) */
+    killer: { trapId: number; real: TrapType } | null = null
   ): Promise<void> => {
     const key = K.result(state.meta.mazeId, state.meta.uid);
     const previous = parseStoredResult(parseJson(await store.get(key)));
@@ -331,11 +335,27 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
         verdicts.filter((v) => v.outcome === outcome).map((v) => v.username)
       ),
     ];
+    // Only a real player's whisper over the killing trap is ever mentioned (an u/ mention pings them).
+    const kv =
+      killer === null
+        ? null
+        : (state.traps.get(killer.trapId)?.verdict ?? null);
+    const death: StoredDeath | null =
+      escapedMs !== null || killer === null
+        ? null
+        : {
+            real: killer.real,
+            ghost:
+              kv !== null && !kv.isHouse && USERNAME_RE.test(kv.username)
+                ? { name: kv.username, claim: kv.claim, honest: kv.honest }
+                : null,
+          };
     const result: StoredResult = {
       escapedMs,
       livesUsedAtFinish: livesUsedNow,
       conned: names('conned'),
       saved: names('saved'),
+      ...(death === null ? {} : { death }),
     };
     await store.set(key, JSON.stringify(result));
   };
@@ -559,7 +579,10 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
           ]);
           // Same bookkeeping as a first-encounter death (the share text needs a stored result).
           const [, summary] = await Promise.all([
-            saveResult(dead, null, used, true),
+            saveResult(dead, null, used, true, {
+              trapId: trap.id,
+              real: trap.real,
+            }),
             summaryFor(dead, maze),
           ]);
           return {
@@ -622,7 +645,10 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
         progress.livesUsed(maze.id, fresh.meta.uid),
       ]);
       const [, summary] = await Promise.all([
-        saveResult(dead, null, used, true),
+        saveResult(dead, null, used, true, {
+          trapId: trap.id,
+          real: trap.real,
+        }),
         summaryFor(dead, maze),
       ]);
       return {
@@ -808,21 +834,50 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
 
   // ---------------------------------------------------------------- share
 
+  /** "conned by u/x 😈" / "should have trusted u/x 😇" for the whisperer over the trap that killed them. */
+  const deathMention = (d: StoredDeath): string | null => {
+    const g = d.ghost;
+    if (g === null || !USERNAME_RE.test(g.name)) return null;
+    if (g.honest) return `should have trusted u/${g.name} 😇`;
+    if (isMeaningfulDisguise(d.real, g.claim))
+      return `conned by u/${g.name} 😈`;
+    // A harmless lie (fire <-> hole need the same jump): their whisper was wrong, the fall was mine.
+    return `u/${g.name} fibbed, I fell anyway 🤥`;
+  };
+
   const buildShareText = (maze: MazeFull, result: StoredResult): string => {
     const label = maze.day === undefined ? 'Demo' : dayLabel(maze.day);
     const head = `🧱 Trust Me · ${label}`;
-    const lives = LIVES_PER_DAY - result.livesUsedAtFinish;
+    const lives = Math.max(0, LIVES_PER_DAY - result.livesUsedAtFinish);
+    const people = (names: string[]): string =>
+      names
+        .slice(0, 3)
+        .map((n) => `u/${n}`)
+        .join(', ');
+    const d = result.escapedMs === null ? result.death : undefined;
+    if (d !== undefined) {
+      // Death card: what got me, hearts left, then who whispered over that trap.
+      const killerName = d.ghost?.name ?? null;
+      const others = (names: string[]): string[] =>
+        names.filter((n) => n !== killerName && USERNAME_RE.test(n));
+      const parts = [
+        `${head} — ${TRAP_EMOJI[d.real]} got me`,
+        lives > 0 ? `${'❤️'.repeat(lives)} left` : 'out of lives 🖤',
+      ];
+      const mention = deathMention(d);
+      if (mention !== null) parts.push(mention);
+      const conned = others(result.conned);
+      const saved = others(result.saved);
+      if (conned.length > 0) parts.push(`conned by ${people(conned)} 😈`);
+      if (saved.length > 0) parts.push(`saved by ${people(saved)} 😇`);
+      return parts.join(' · ');
+    }
     const outcome =
       result.escapedMs === null
         ? 'have not escaped yet'
         : lives > 0
           ? `escaped in ${formatMs(result.escapedMs)} with ${'❤️'.repeat(lives)}`
           : `escaped in ${formatMs(result.escapedMs)} on my last life`;
-    const people = (names: string[]): string =>
-      names
-        .slice(0, 3)
-        .map((n) => `u/${n}`)
-        .join(', ');
     const parts = [`${head} — ${outcome}`];
     if (result.conned.length > 0)
       parts.push(`conned by ${people(result.conned)} 😈`);
