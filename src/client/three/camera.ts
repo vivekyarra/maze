@@ -2,6 +2,7 @@
 // action side-angles, ghost glides and a top-down overview blend.
 import { PerspectiveCamera, Vector3 } from 'three';
 import type { Dir } from '../../shared/maze/types';
+import { limitSwing, settle, type Ease } from '../engine/ease';
 import type { Grid } from '../engine/grid';
 import { CELL, WALL_H, WALL_T, clamp, damp, dirX, dirZ, easeInOut, lerp, smoothstep, wrapAngle } from './constants';
 
@@ -143,6 +144,22 @@ const ARC_FRAME_K = 0.4;
 const ARC_FROM = 3.0;
 const ARC_FULL = 2.2;
 
+/**
+ * The swing round Pebble never goes faster than this (rad/s: right round him in about a third of a
+ * second) and only gathers speed this fast (rad/s²): a turn-round is one sweep, never a whip or a cut.
+ */
+const SWING_MAX = 12.6;
+const SWING_ACC = 250;
+/**
+ * Swinging round him on the spot the wall beside him is about to take the camera's room: it starts
+ * to close in at once (as far as the room this far round the swing, rad, at this rate, 1/s) instead
+ * of being shoved in by the wall a moment later.
+ */
+const SWING_LEAD = 0.5;
+const SWING_DOLLY = 16;
+/** The rise onto the up-and-over arc (and the way back down) is eased (spring rate, 1/s), never a hop. */
+const ARC_LIFT_W = 24;
+
 /** Seconds for the follow shot to glide into the escape shot. */
 const CINE_IN = 0.55;
 
@@ -158,6 +175,10 @@ export const overviewHeight = (size: number, aspect: number, fov: number): numbe
 
 export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
   let yaw = 0;
+  let yawVel = 0;
+  /** how far the camera still is from where the up-and-over arc wants it (units), easing to 0 */
+  const liftE: Ease = { x: 0, v: 0 };
+  let liftS = 0;
   let dist = BACK;
   let sideK = 0;
   let wallK = 0;
@@ -307,8 +328,11 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     }
     if (!scripted && he <= 0) yawTarget = roomyYaw(inp.x, inp.z, yawTarget, grid, MIN_DIST + 0.12, gWant);
     let there = want;
-    if (instant || he > 0) yaw = yawTarget;
-    else {
+    if (instant || he > 0) {
+      yaw = yawTarget;
+      yawVel = 0;
+    } else {
+      const yaw0 = yaw;
       let rate = inp.trailYaw === undefined ? 5.5 : 8;
       let room = want;
       if (!scripted && grid) {
@@ -344,6 +368,11 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
           yaw += delta * hi;
         }
       }
+      if (!scripted) {
+        const step = limitSwing(wrapAngle(yaw - yaw0), yawVel, SWING_MAX, SWING_ACC, dt);
+        yaw = yaw0 + step;
+        yawVel = dt > 0 ? step / dt : 0;
+      } else yawVel = 0;
     }
     const bx = Math.sin(yaw);
     const bz = Math.cos(yaw);
@@ -361,6 +390,15 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
       // gone: back off through it (less and less the nearer the line of sight comes to its posts)
       if (ghost.k >= 1 && thr > maxD) maxD += (thr - maxD) * ghostFunnel(inp.x, inp.z, bx, bz);
       if (!gOn && ghost.k <= 0) gSel = false;
+    }
+    if (!instant && !scripted && grid) {
+      const err = wrapAngle(yawTarget - yaw);
+      // (not the swing round a corner he is running through: there the camera keeps its distance)
+      if (Math.abs(err) > 0.12 && (inp.trailYaw === undefined || Math.abs(err) > 1.2)) {
+        const la = yaw + clamp(err, -SWING_LEAD, SWING_LEAD);
+        const soon = clampDist(inp.x, inp.z, Math.sin(la), Math.cos(la), grid, want, CAM_CLEAR, gSel && ghost.k >= 1);
+        if (soon < dist) dist += (soon - dist) * damp(SWING_DOLLY, dt);
+      }
     }
     if (instant) dist = maxD;
     else if (maxD < dist) dist = maxD; // a wall: never eased (the camera would be behind it for a few frames)
@@ -498,11 +536,24 @@ export const createCameraRig = (camera: PerspectiveCamera): CameraRig => {
     let camY = lerp(heightS, HERO_H + hop, he) + inp.lift + HERO_ARC * Math.sin(Math.PI * he) * close;
     let pitchU = pitchS;
     const arcW = arcK * smoothstep(ARC_FROM, ARC_FULL, d);
+    // up the wall and over him: the 3D distance stays put...
+    let liftT = 0;
     if (arcK > 0) {
-      // up the wall and over him: the 3D distance stays put...
       const r = lerp(ARC_DIST, ARC_DIST_WIDE, wide);
       const top = Math.min(ARC_TOP, bodyY + Math.sqrt(Math.max(0, r * r - d * d)));
-      if (top > camY) camY = lerp(camY, top, arcW);
+      if (top > camY) liftT = (top - camY) * arcW;
+    }
+    // (the walls take the camera's room in a frame or two: the rise is eased, so it never hops)
+    if (instant) {
+      liftS = liftT;
+      liftE.v = 0;
+    } else {
+      liftE.x = liftS - liftT;
+      settle(liftE, ARC_LIFT_W, dt);
+      liftS = Math.max(0, liftT + liftE.x);
+    }
+    if (liftS > 0) {
+      camY = Math.min(camY + liftS, Math.max(camY, ARC_TOP));
       // ...and the tilt follows at once (seen from above he sits nearer the middle of the picture)
       const needNow = Math.atan2(camY - bodyY, d) - halfFov * lerp(frameK, ARC_FRAME_K, arcW);
       if (needNow > pitchU) pitchU = lerp(pitchU, needNow, arcK);

@@ -137,4 +137,107 @@ describe('runner', () => {
     run(r, 0.6);
     assert.ok(r.visual().y > 1, 'walks back south');
   });
+  it('a turn-back hands the renderer the momentum to carry: no jump in place, twice the speed in velocity', () => {
+    const { grid, traps, exit } = corridor();
+    const r = createRunner(grid, traps, exit, events([]));
+    r.reset({ x: 0, y: 4 }, 0);
+    r.setMode('walk');
+    run(r, 0.45);
+    r.takeSnap();
+    const spd = r.speed();
+    assert.ok(spd > 2, 'walking');
+    r.turnBack(); // north (0, -1) -> south (0, 1)
+    const snap = r.takeSnap();
+    assert.ok(Math.abs(snap.x) < 1e-9 && Math.abs(snap.y) < 1e-9, 'no jump in position');
+    assert.ok(Math.abs(snap.vx) < 1e-9, 'nothing sideways');
+    assert.ok(Math.abs(snap.vy - -2 * spd) < 1e-9, `old velocity minus new = ${-2 * spd}, got ${snap.vy}`);
+    // consumed: the next call is empty
+    const again = r.takeSnap();
+    assert.deepEqual({ ...again }, { x: 0, y: 0, vx: 0, vy: 0 });
+  });
+
+  /** A plus: corridors from the centre (2,2) of a 5x5 out to all four edges. */
+  const plus = () => {
+    const size = 5;
+    const open = new Array<number>(size * size).fill(0);
+    const link = (x: number, y: number, d: 0 | 1 | 2 | 3): void => {
+      const DX = [0, 1, 0, -1][d] ?? 0;
+      const DY = [-1, 0, 1, 0][d] ?? 0;
+      open[y * size + x] = (open[y * size + x] ?? 0) | (1 << d);
+      open[(y + DY) * size + x + DX] = (open[(y + DY) * size + x + DX] ?? 0) | (1 << ((d + 2) % 4));
+    };
+    for (let k = 0; k < 2; k++) {
+      link(2, 4 - k, 0);
+      link(2, 2 - k, 0);
+      link(k, 2, 1);
+      link(2 + k, 2, 1);
+    }
+    return { size, open, grid: createGrid(size, open) };
+  };
+
+  it('a late swipe just past the centre pivots at once and hands over the overshoot and the momentum', () => {
+    const { grid } = plus();
+    let turned = '';
+    const r = createRunner(grid, [], { x: 9, y: 9 }, { ...events([]), turned: (k) => (turned = k) });
+    r.reset({ x: 2, y: 4 }, 0);
+    r.setMode('run');
+    // run north to just past the centre of the crossing (2,2)
+    for (let i = 0; i < 600 && !(r.cell().y === 2 && r.visual().y < 2 - 0.05); i++) r.update(1 / 120);
+    r.takeSnap();
+    const at = { ...r.visual() };
+    const spd = r.speed();
+    r.swipeTurn('left');
+    assert.equal(turned, 'pivot');
+    assert.equal(r.dir(), 3, 'heading west at once');
+    const after = { ...r.visual() };
+    const snap = r.takeSnap();
+    // logic + snap = where he was drawn: the renderer eases the difference away
+    assert.ok(Math.abs(after.x + snap.x - at.x) < 1e-9 && Math.abs(after.y + snap.y - at.y) < 1e-9);
+    assert.ok(Math.abs(snap.y - (at.y - 2)) < 1e-9 && snap.y < 0, 'the overshoot north of the centre');
+    // old velocity (0, -spd) minus new velocity (-spd, 0)
+    assert.ok(Math.abs(snap.vx - spd) < 1e-9 && Math.abs(snap.vy - -spd) < 1e-9);
+  });
+
+  it('standing turns hand over no momentum', () => {
+    const { grid } = plus();
+    const r = createRunner(grid, [], { x: 9, y: 9 }, events([]));
+    r.reset({ x: 2, y: 2 }, 0);
+    r.swipeTurn('right');
+    r.turnBack();
+    const snap = r.takeSnap();
+    assert.equal(snap.vx, 0);
+    assert.equal(snap.vy, 0);
+  });
+
+  it('the recorded path stays a chain of adjacent open cells through arcs, late pivots and turn-backs', () => {
+    const { grid } = plus();
+    const r = createRunner(grid, [], { x: 9, y: 9 }, events([]));
+    r.reset({ x: 2, y: 4 }, 0);
+    r.setMode('run');
+    // a deterministic mix of every kind of turn, fired at awkward moments
+    let seed = 12345;
+    const rnd = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    let reach = 0;
+    for (let i = 0; i < 6000; i++) {
+      const k = rnd();
+      if (k < 0.02) r.swipeTurn('left');
+      else if (k < 0.04) r.swipeTurn('right');
+      else if (k < 0.05) r.turnBack();
+      else if (k < 0.052) r.setMode(rnd() < 0.5 ? 'walk' : 'run');
+      r.update(1 / 60);
+      const s = r.takeSnap();
+      reach = Math.max(reach, Math.hypot(s.x, s.y));
+    }
+    assert.ok(reach <= 0.72, `no snap further than the cell he is in (${reach})`);
+    const path = r.path();
+    assert.ok(path.length > 20, `moved about (${path.length} cells)`);
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1];
+      const b = path[i];
+      assert.ok(a && b);
+      const d = b.y < a.y ? 0 : b.x > a.x ? 1 : b.y > a.y ? 2 : 3;
+      assert.equal(Math.abs(a.x - b.x) + Math.abs(a.y - b.y), 1, `step ${i} is to a neighbour`);
+      assert.ok(grid.open(a.x, a.y, d), `step ${i} goes through an opening`);
+    }
+  });
 });
