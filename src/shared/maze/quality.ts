@@ -127,60 +127,89 @@ const NS = (1 << 0) | (1 << 2);
 const EW = (1 << 1) | (1 << 3);
 
 /**
- * Tuned for the daily GRID_SIZE maze: one first-timer attempt ~60-90 s at 2.2-4 cells/s, i.e. a route
- * of long straight runs (every trap seen 6+ cells ahead) plus a wrong turn or two and a short stop at
- * some traps.
+ * Tuned for the daily GRID_SIZE (17x17) maze: a clean run of the route takes ~30-45 s at a run (4 cells/s)
+ * and ~55-80 s at a walk (2.2 cells/s): a serpentine of long lanes where every trap is seen 12+ cells
+ * (3 s at a run) ahead, plus side branches, dead ends and decoy lanes around it.
  */
 const DAILY = {
-  minPathLength: 44,
-  maxPathLength: 68,
-  minFirstTrapIndex: 9,
-  // Absolute cap; the binding rule is "after the first turn, with a full approach, not far after".
-  maxFirstTrapIndex: 14,
-  maxFirstTrapAfterTurn: 8,
-  maxTrapGap: 16,
-  minTrapApproach: 6,
+  minPathLength: 140,
+  maxPathLength: 172,
+  // Opening corridor (3-5 cells) + the first turn + a full 12-cell approach (+1).
+  minFirstTrapIndex: 15,
+  maxFirstTrapIndex: 18,
+  // The first trap comes right where its approach is complete: 12-13 steps after the first turn.
+  maxFirstTrapAfterTurn: 13,
+  maxTrapGap: 28,
+  minTrapApproach: 12,
+  minSameStraightCells: 6,
+  minRouteJunctions: 5,
+  minDeadEnds: 8,
 } as const;
 
 /**
- * Minimum straight approach for a maze of `size`: 6 from the daily size up; smaller grids cannot fit a
- * 6-cell approach plus straight cells around the trap in one row, so they get less (fallback only).
+ * Minimum straight approach for a maze of `size`: 12 from 17 cells up; smaller grids cannot fit a
+ * 12-cell approach plus straight cells around the trap in one row, so they get less (fallback only).
  */
 const approachFor = (size: number): number =>
   Math.max(2, Math.min(DAILY.minTrapApproach, size - 5));
 
 /** Limits for a maze of `size` (daily-size values are the tuned ones; other sizes scale by area). */
 export const qualityLimits = (size: number = GRID_SIZE): QualityLimits => {
+  const approach = approachFor(size);
+  const minStartRun = Math.min(3, size - 1);
+  if (size === GRID_SIZE)
+    return {
+      minTraps: MIN_TRAPS,
+      maxTraps: MAX_TRAPS,
+      minPathLength: DAILY.minPathLength,
+      maxPathLength: DAILY.maxPathLength,
+      minOnPathShare: 0.7,
+      minFirstTrapIndex: DAILY.minFirstTrapIndex,
+      maxFirstTrapIndex: DAILY.maxFirstTrapIndex,
+      maxFirstTrapAfterTurn: DAILY.maxFirstTrapAfterTurn,
+      minTrapApproach: approach,
+      minSameStraightCells: DAILY.minSameStraightCells,
+      maxSameLookRun: 2,
+      minTrapGap: 3,
+      maxTrapGap: DAILY.maxTrapGap,
+      minTrapDistance: 3,
+      minStartDistance: 3,
+      minStartRun,
+      minRouteJunctions: DAILY.minRouteJunctions,
+      minDeadEnds: DAILY.minDeadEnds,
+    };
   const area = (size * size) / (GRID_SIZE * GRID_SIZE);
   const side = size / GRID_SIZE;
   const even = (n: number): number => Math.max(2, 2 * Math.round(n / 2));
+  // At least 4 traps: 3 on the route (one of each look) and a decoy.
+  const minTraps = Math.max(4, even(MIN_TRAPS * area));
   return {
-    minTraps: size === GRID_SIZE ? MIN_TRAPS : even(MIN_TRAPS * area),
-    maxTraps: size === GRID_SIZE ? MAX_TRAPS : even(MAX_TRAPS * area),
+    minTraps,
+    maxTraps: Math.max(minTraps, even(MAX_TRAPS * area)),
+    // A little below the area share: small grids hold fewer trap lanes per cell of route.
     minPathLength: Math.max(
       2 * (size - 1),
-      Math.round(DAILY.minPathLength * area)
+      Math.round(DAILY.minPathLength * area * 0.75)
     ),
-    maxPathLength:
-      Math.round(DAILY.maxPathLength * area) + (size === GRID_SIZE ? 0 : 10),
+    maxPathLength: Math.round(DAILY.maxPathLength * area) + 10,
     minOnPathShare: 0.7,
-    minFirstTrapIndex: Math.min(DAILY.minFirstTrapIndex, approachFor(size) + 3),
+    minFirstTrapIndex: Math.min(DAILY.minFirstTrapIndex, approach + 3),
     maxFirstTrapIndex: Math.max(
-      approachFor(size) + 8,
+      approach + 8,
       Math.round(DAILY.maxFirstTrapIndex * side)
     ),
-    maxFirstTrapAfterTurn: Math.min(
-      DAILY.maxFirstTrapAfterTurn,
-      approachFor(size) + 2
+    maxFirstTrapAfterTurn: approach + 2,
+    minTrapApproach: approach,
+    minSameStraightCells: Math.min(
+      DAILY.minSameStraightCells,
+      Math.max(2, Math.floor(approach / 2))
     ),
-    minTrapApproach: approachFor(size),
-    minSameStraightCells: 4,
     maxSameLookRun: 2,
     minTrapGap: 3,
     maxTrapGap: Math.max(8, Math.round(DAILY.maxTrapGap * side)),
     minTrapDistance: 3,
     minStartDistance: 3,
-    minStartRun: Math.min(3, size - 1),
+    minStartRun,
     minRouteJunctions: 3,
     minDeadEnds: 4,
   };

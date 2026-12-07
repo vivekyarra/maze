@@ -299,37 +299,44 @@ const planRoute = (
     const left = targetOn - trapAt.length;
     if (left === 0) {
       const total = steps + toExit.length - 1;
+      if (total - lastTrap() > limits.maxTrapGap) return false;
+      if (total > limits.maxPathLength) return false;
+      if (total >= limits.minPathLength) {
+        for (const c of toExit.slice(1)) {
+          cells.push(c);
+          blocked[c] = true;
+        }
+        return true;
+      }
+      // Too short: one more trap-free run before heading for the exit.
+    } else {
       if (
-        total < limits.minPathLength ||
-        total > limits.maxPathLength ||
-        total - lastTrap() > limits.maxTrapGap
+        steps + Math.max(toExit.length - 1, left * minTrapRun) >
+        limits.maxPathLength
       )
         return false;
-      for (const c of toExit.slice(1)) {
-        cells.push(c);
-        blocked[c] = true;
-      }
-      return true;
+      // The next trap is at least `approach` cells past the next turn.
+      if (
+        trapAt.length > 0 &&
+        steps + approach - lastTrap() > limits.maxTrapGap
+      )
+        return false;
     }
-    if (
-      steps + Math.max(toExit.length - 1, left * minTrapRun) >
-      limits.maxPathLength
-    )
-      return false;
-    // The next trap is at least `approach` cells past the next turn.
-    if (trapAt.length > 0 && steps + approach - lastTrap() > limits.maxTrapGap)
-      return false;
     const options: { d: Dir; len: number; trap: boolean; key: number }[] = [];
     for (const d of [turnLeft(dir), turnRight(dir)]) {
       const free = freeRun(here, d);
-      for (let len = minTrapRun; len <= free && len <= minTrapRun + 3; len++)
+      for (
+        let len = minTrapRun;
+        left > 0 && len <= free && len <= minTrapRun + 3;
+        len++
+      )
         options.push({
           d,
           len,
           trap: true,
           key: rng.next() + (len - minTrapRun) * TRAP_RUN_KEY,
         });
-      if (!mustTrap)
+      if (!mustTrap || left === 0)
         for (let len = 1; len <= free; len++)
           options.push({
             d,
@@ -432,10 +439,16 @@ const growBranches = (
   return left === 0;
 };
 
+/** Loops added to a maze of `size`: 2-4 on 11x11, one more per 6 cells of side (3-5 on 17x17). */
+export const loopRange = (size: number): [number, number] => {
+  const extra = Math.max(0, Math.round((size - 11) / 6));
+  return [2 + extra, 4 + extra];
+};
+
 /**
- * Adds 2-4 loops (a little more on bigger grids) by removing walls that touch no `keep` cell, never
- * creating an open 2x2 plaza and never changing the solution: the route stays the one shortest way
- * out, so its traps keep their approaches. False when fewer than 2 fit.
+ * Adds `loopRange(size)` loops (3-5 on the daily 17x17 grid) by removing walls that touch no `keep`
+ * cell, never creating an open 2x2 plaza and never changing the solution: the route stays the one
+ * shortest way out, so its traps keep their approaches. False when fewer than the minimum fit.
  */
 const addLoops = (
   open: number[],
@@ -456,8 +469,8 @@ const addLoops = (
         walls.push({ x, y, d: 2 });
     }
   }
-  const extra = Math.max(0, Math.round((size - GRID_SIZE) / 4));
-  const target = rng.range(2 + extra, 4 + extra);
+  const [minLoops, maxLoops] = loopRange(size);
+  const target = rng.range(minLoops, maxLoops);
   let added = 0;
   for (const w of rng.shuffle(walls)) {
     if (added >= target) break;
@@ -484,7 +497,7 @@ const addLoops = (
     }
     added++;
   }
-  return added >= 2;
+  return added >= minLoops;
 };
 
 type Category =
@@ -570,7 +583,7 @@ const carveDecoys = (
   for (const c of route) used[c] = true;
   const opening = openingCells({ size, open, start: { x: 0, y: size - 1 } });
   const trapSet = new Set(traps);
-  const decoys: { cells: number[]; trap: number }[] = [];
+  const decoys: { cells: number[]; trap: number; root: number; d: Dir }[] = [];
   const roots = rng.shuffle(
     route.filter((c, i) => i > 0 && !noBranch.has(c) && !opening.has(c))
   );
@@ -606,11 +619,19 @@ const carveDecoys = (
       }
       for (const c of cells) used[c] = true;
       trapSet.add(trap);
-      decoys.push({ cells, trap });
+      decoys.push({ cells, trap, root, d });
       break;
     }
   }
-  return decoys.length === k ? decoys : null;
+  if (decoys.length === k)
+    return decoys.map(({ cells, trap }) => ({ cells, trap }));
+  // Not enough room: take back the branches carved so far (the caller may retry with fewer traps).
+  for (const { cells, root, d } of decoys)
+    for (let n = cells.length - 1; n >= 0; n--) {
+      const c = n === 0 ? root : (cells[n - 1] ?? root);
+      unlink(open, size, c % size, Math.floor(c / size), d);
+    }
+  return null;
 };
 
 /** A generated layout before it gets an id/name (what the quality gate judges). */
@@ -622,9 +643,9 @@ const buildOnce = (
   limits: QualityLimits
 ): MazeLayout | null => {
   const share = limits.minOnPathShare;
-  // Exactly the share the smallest trap count needs: every trap run costs >= approach + 2 route
-  // steps, and on the daily grid one more run does not fit the route length budget.
-  const targetOn = Math.max(1, Math.ceil(limits.minTraps * share));
+  // The on-route share of the largest trap count (7 of 10 on the daily grid: a serpentine of 7 trap
+  // lanes fills the 17x17 route budget); at least 3 so the route can show every look.
+  const targetOn = Math.max(3, Math.ceil(limits.maxTraps * share));
   const plan = planRoute(size, rng, limits, targetOn);
   if (plan === null) return null;
   const route = plan.cells;

@@ -46,6 +46,13 @@ const parseTrap = (v: unknown): Trap | null => {
   return { id, x, y, looks, real };
 };
 
+/**
+ * Stored mazes may be any size the generator supports (the daily GRID_SIZE today, 11x11 for mazes stored
+ * before the grid grew), never anything else.
+ */
+const MIN_MAZE_SIZE = 5;
+const MAX_MAZE_SIZE = 31;
+
 export const parseMazeFull = (v: unknown): MazeFull | null => {
   if (!isRecord(v)) return null;
   const {
@@ -66,10 +73,15 @@ export const parseMazeFull = (v: unknown): MazeFull | null => {
     typeof id !== 'string' ||
     typeof name !== 'string' ||
     !isInt(size) ||
+    size < MIN_MAZE_SIZE ||
+    size > MAX_MAZE_SIZE ||
     !Array.isArray(open)
   )
     return null;
   if (start === null || exit === null) return null;
+  const inside = (c: Cell): boolean =>
+    c.x >= 0 && c.y >= 0 && c.x < size && c.y < size;
+  if (!inside(start) || !inside(exit)) return null;
   if (
     !isDir(startDir) ||
     !isDir(entranceDir) ||
@@ -87,7 +99,7 @@ export const parseMazeFull = (v: unknown): MazeFull | null => {
   const traps: Trap[] = [];
   for (const t of v['traps']) {
     const trap = parseTrap(t);
-    if (trap === null) return null;
+    if (trap === null || !inside(trap)) return null;
     traps.push(trap);
   }
   const maze: MazeFull = {
