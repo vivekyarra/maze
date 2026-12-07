@@ -28,6 +28,8 @@ export const K = {
   /** Bubble queue for a trap: member = commentId (zero-padded => creation order), score = views. */
   cviews: (mazeId: string, trapId: number) => `cviews:${mazeId}:${trapId}`,
   ghostDone: (mazeId: string, uid: string) => `ghost:done:${mazeId}:${uid}`,
+  /** Per maze: field = ghost uid, value = the one trap id they whispered on (one whisper per ghost). */
+  ghostOnce: (mazeId: string) => `ghost:once:${mazeId}`,
   /** Set while/after a player was served true trap types (blocks life refunds). */
   ghostMark: (mazeId: string, uid: string) => `ghost:mark:${mazeId}:${uid}`,
 

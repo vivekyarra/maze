@@ -697,7 +697,7 @@ describe('ghosts', () => {
     );
   });
 
-  it('reveal true types once lives are gone, allow one whisper per trap, compute isTrue server side', async () => {
+  it('reveal true types once lives are gone, allow one whisper per maze, compute isTrue server side', async () => {
     const env = makeEnv();
     const maze = await testMaze(env);
     const g = player('ghost1');
@@ -721,6 +721,14 @@ describe('ghosts', () => {
       env.game.ghostComment(maze, g, { trapId: t.id, claim: t.real }),
       409
     );
+    // One whisper per ghost per maze: another trap is refused too.
+    const t2 = maze.traps[1];
+    assert.ok(t2);
+    await rejects(
+      env.game.ghostComment(maze, g, { trapId: t2.id, claim: t2.real }),
+      409
+    );
+    assert.equal((await env.game.ghostMaze(maze, g)).whispers[t2.id], 0);
     await rejects(
       env.game.ghostComment(maze, g, { trapId: 999, claim: 'fire' }),
       404

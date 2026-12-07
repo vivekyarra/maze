@@ -780,20 +780,23 @@ export const createGame = (store: Store, options: GameOptions = {}): Game => {
     const me = await requireGhost(maze, player);
     if (!maze.traps.some((t) => t.id === req.trapId))
       return fail(404, 'Unknown trap');
+    // One whisper per ghost per maze, on the trap of their choice (atomic claim of the slot).
     if (
       (await store.hSetNX(
-        K.ghostDone(maze.id, me.uid),
-        String(req.trapId),
-        '1'
+        K.ghostOnce(maze.id),
+        me.uid,
+        String(req.trapId)
       )) !== 1
     ) {
-      return fail(409, 'You already whispered on this trap');
+      return fail(409, 'You already left your whisper in this maze');
     }
     try {
+      await store.hSetNX(K.ghostDone(maze.id, me.uid), String(req.trapId), '1');
       await progress.rememberName(me.uid, me.name);
       await bubbles.addComment(maze, me, req.trapId, req.claim, clock());
     } catch (err) {
       await store.hDel(K.ghostDone(maze.id, me.uid), [String(req.trapId)]);
+      await store.hDel(K.ghostOnce(maze.id), [me.uid]);
       throw err;
     }
     return {

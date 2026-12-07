@@ -136,8 +136,8 @@ The core feeling: *"u/rahul says it's thorns. It looks like fire. Do I trust a s
 2. The ghost is **placed automatically in front of the first trap** (camera behind a translucent version of the mascot).
 3. The ghost sees **both**: what the trap *looks like* (to runners) and what it *really is* (shown as an x-ray outline / label "REALLY: Thorns").
 4. Three glass buttons: **🔥 Fire · ⚫ Hole · 🌿 Thorns** = what your bubble will claim. Truth or lie — the ghost's free choice. Also **Skip**.
-5. After choosing, the ghost is carried automatically (quick smooth glide) to the next trap. Up to every trap in the maze; one comment per trap per ghost.
-6. End: "Your whispers are in the maze. Come back later to see who you saved — or conned." + Share button.
+5. The ghost glides trap to trap and may skip any of them; **one whisper per ghost per maze**, on the trap of their choice. Placing it ends the tour.
+6. End: "Your whisper is in the maze. Come back later to see who you saved — or conned." + Share button.
 
 ### 6.3 Bubbles (what runners see)
 - Each trap shows **one floating speech bubble** above it: pixel speech bubble with **"u/username: fire"** (+ the claimed trap icon). Visible from ~4 cells away, always facing the camera, readable (≥ 14 px equivalent).
@@ -289,7 +289,8 @@ attempt:{attemptId}                      -> json {mazeId, uid, startedAt, bubble
 bubbles:{mazeId}:{trapId}                -> list of commentId (creation order)
 comment:{commentId}                      -> json {uid, name, mazeId, trapId, claim, isTrue, views}
 cviews:{mazeId}:{trapId}                 -> zset commentId by views (for reuse)
-ghost:done:{mazeId}:{uid}:{trapId}       -> "1" (one comment per trap per ghost)
+ghost:done:{mazeId}:{uid}:{trapId}       -> "1" (the trap the ghost whispered on)
+ghost:once:{mazeId} field {uid}          -> trapId (one whisper per ghost per maze, claimed atomically)
 saved:{mazeId}                           -> zset uid by count ; conned:{mazeId} -> zset uid by count
 lb:{mazeId}                              -> zset uid by bestMs*10 + livesUsed
 stats:{mazeId}                           -> hash {entered, escaped, deaths}

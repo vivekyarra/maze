@@ -190,6 +190,7 @@ const routes = async (method: string, path: string, body: unknown): Promise<Resp
     await sleep(80);
     const req = typeof body === 'object' && body !== null ? body : {};
     const trapId = 'trapId' in req && typeof req.trapId === 'number' ? req.trapId : -1;
+    if (state.ghostDone.length > 0) return json({ status: 'error', message: 'You already left your whisper in this maze' }, 409);
     state.ghostDone.push(trapId);
     return json({ status: 'ok', trapId, done: state.ghostDone });
   }
