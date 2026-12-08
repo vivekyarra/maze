@@ -522,8 +522,10 @@ export const createEngine: CreateEngine = (container, callbacks) => {
         callbacks.onSfx('nope');
         mascot.nope();
       },
-      action: (kind) => {
+      action: (kind, armedTrapId) => {
         callbacks.onSfx(kind);
+        // an armed jump/roll can't change or turn away: ask for the verdict now, not at the trap
+        if (armedTrapId !== null) callbacks.prefetchTrap?.(armedTrapId, kind);
       },
       queued: () => {
         callbacks.onSfx('turn', 0.4);

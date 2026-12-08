@@ -140,12 +140,23 @@ export const startGame = async (root: HTMLElement, createEngine: CreateEngine, n
   };
 
   // ---------- engine ----------
+  // Trap verdict requested early (see prefetchTrap); used once, by the matching resolveTrap.
+  let early: { attempt: string; trapId: number; action: string; req: ReturnType<typeof net.trap> } | null = null;
   const callbacks: EngineCallbacks = {
+    prefetchTrap: (trapId, action) => {
+      const id = attemptId;
+      if (!id) return;
+      const req = net.trap(id, { trapId, action });
+      req.catch(() => undefined); // a failed head start falls back to a normal request
+      early = { attempt: id, trapId, action, req };
+    },
     resolveTrap: async (trapId, action) => {
       const id = attemptId;
       if (!id) throw new Error('No attempt');
+      const pre = early && early.attempt === id && early.trapId === trapId && early.action === action ? early.req : null;
+      early = null;
       try {
-        const r = await net.trap(id, { trapId, action });
+        const r = pre ? await pre.catch(() => net.trap(id, { trapId, action })) : await net.trap(id, { trapId, action });
         const v = r.verdict;
         if (v) {
           // re-crossing a trap (walking back, or a resumed run) answers with the same verdict again

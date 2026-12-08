@@ -99,7 +99,12 @@ const START_T = 0.42;
 const BUMP_T = 0.19;
 const ACC_UP = RUN_SPEED / 0.12;
 const ACC_DOWN = RUN_SPEED / 0.1;
-const SUSPENSE = 0.15;
+/**
+ * A trap's verdict comes from the server. Pebble never stops at the trap's centre for it: he carries
+ * on through the cell, easing off only if it is still out, and waits at this point past the centre
+ * (cell units) only when it is very late. A death that lands past the centre eases him back onto it.
+ */
+const TRAP_WAIT_T = 0.4;
 const LATE_TURN = 0.16;
 const BUFFER = 1.3;
 /** A jump/roll pressed up to this many cells before a trap's near edge is buffered, not wasted. */
@@ -471,14 +476,15 @@ export const createRunner = (
       return false;
     }
     if (trap && trap.x === cx && trap.y === cy) {
-      if (!trap.result || time - trap.enteredAt < SUSPENSE) {
-        holdAtCenter = true;
-        return false;
-      }
-      return settleTrap();
+      // verdict already here: play it now; otherwise keep going, it catches up inside the cell
+      return trap.result ? settleTrap() : true;
     }
     return true;
   };
+
+  /** In the trap's own cell, past its centre, still waiting for the verdict. */
+  const awaitingPastCenter = (): boolean =>
+    trap !== null && trap.result === null && trap.x === cx && trap.y === cy && t >= 0;
 
   const settleTrap = (): boolean => {
     if (!trap || !trap.result) return true;
@@ -489,6 +495,12 @@ export const createRunner = (
     if (survived) {
       ev.survive(id);
       return true;
+    }
+    if (t > 0) {
+      // the verdict landed after he passed the centre: the death plays on the trap itself
+      const before = visualRaw();
+      t = 0;
+      addSnap(before);
     }
     dead = true;
     spd = 0;
@@ -532,11 +544,14 @@ export const createRunner = (
         ev.freeze();
         return;
       }
-      if (trap.result && time - trap.enteredAt >= SUSPENSE) {
+      if (trap.result) {
         if (!settleTrap()) return;
       } else {
         return;
       }
+    } else if (trap && trap.result && trap.x === cx && trap.y === cy && t >= 0) {
+      // the verdict caught up with him after the centre, on the move
+      if (!settleTrap()) return;
     }
     // target speed
     let target = modeSpeed();
@@ -545,6 +560,8 @@ export const createRunner = (
     // plays. (Releasing a hold — or the UI disabling input the moment the server says "dead" — must
     // never leave him parked halfway in, waiting for a death that only plays at the centre.)
     if (trap) target = Math.max(target, WALK_SPEED);
+    // verdict still out past the centre: ease off towards the wait point rather than stop dead there
+    if (awaitingPastCenter()) target = Math.min(target, 0.8 + 8 * Math.max(0, TRAP_WAIT_T - t));
     if (escaped) target = escapeArrived ? 0 : WALK_SPEED;
     if (target > spd) spd = Math.min(target, spd + ACC_UP * dt);
     else spd = Math.max(target, spd - ACC_DOWN * dt);
@@ -565,7 +582,7 @@ export const createRunner = (
     for (let guard = 0; guard < 6 && remaining > 1e-7; guard++) {
       tryLock();
       let dEvent: number;
-      let kind: 'lock' | 'center' | 'edge' | 'bump';
+      let kind: 'lock' | 'center' | 'edge' | 'bump' | 'wait';
       if (t < 0) {
         const pend = pending && pending.x === cx && pending.y === cy && pending.to !== opposite(dir);
         if (pend && t < -ARC_R) {
@@ -575,6 +592,9 @@ export const createRunner = (
           dEvent = -t;
           kind = 'center';
         }
+      } else if (awaitingPastCenter()) {
+        dEvent = TRAP_WAIT_T - t;
+        kind = 'wait';
       } else if (open(cx, cy, dir) && !escaped) {
         dEvent = 0.5 - t;
         kind = 'edge';
@@ -594,6 +614,11 @@ export const createRunner = (
       } else if (kind === 'center') {
         t = 0;
         if (!onCenter()) break;
+      } else if (kind === 'wait') {
+        // a very late verdict: wait here (the action holds its pose) until it lands
+        t = TRAP_WAIT_T;
+        holdAtCenter = true;
+        break;
       } else if (kind === 'edge') {
         enterNext();
       } else {

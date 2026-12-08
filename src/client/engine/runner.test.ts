@@ -72,6 +72,61 @@ describe('runner', () => {
     assert.ok(r.speed() < 0.01);
   });
 
+  describe('a slow verdict never stops him at the trap centre', () => {
+    /** Run the corridor at full speed, jump the trap, answer `delayMs` after he enters it. */
+    const cross = (delayMs: number, survived: boolean) => {
+      const { grid, traps, exit } = corridor();
+      const log: string[] = [];
+      let now = 0;
+      let enteredAt = -1;
+      const r = createRunner(grid, traps, exit, events(log, { enterTrap: () => (enteredAt = now) }));
+      r.reset({ x: 0, y: 4 }, 0);
+      r.setMode('run');
+      let answered = false;
+      let minSpeed = Infinity;
+      let waited = 0;
+      for (let i = 0; i < 300 && !log.some((l) => l.startsWith('die') || l === 'escape'); i++) {
+        now = (i / 60) * 1000;
+        r.doAction('jump');
+        if (enteredAt >= 0 && !answered && now - enteredAt >= delayMs) {
+          r.resolveTrap(7, { survived, trueType: 'fire' });
+          answered = true;
+        }
+        r.update(1 / 60);
+        if (enteredAt >= 0 && !answered) minSpeed = Math.min(minSpeed, r.speed());
+        if (r.waiting()) waited++;
+      }
+      return { r, log, minSpeed, waited };
+    };
+
+    it('a verdict a little late: he keeps full speed', () => {
+      const { log, minSpeed, waited } = cross(150, true);
+      assert.ok(log.includes('survive 7'), log.join(', '));
+      assert.ok(minSpeed > 3.5, `slowed to ${minSpeed}`);
+      assert.equal(waited, 0);
+    });
+
+    it('a verdict quite late: he eases off but never stops', () => {
+      const { log, minSpeed, waited } = cross(300, true);
+      assert.ok(log.includes('survive 7'), log.join(', '));
+      assert.ok(minSpeed > 0.5, `slowed to ${minSpeed}`);
+      assert.equal(waited, 0);
+    });
+
+    it('a very late verdict: he waits past the centre, then carries on', () => {
+      const { log, waited } = cross(1000, true);
+      assert.ok(waited > 0);
+      assert.ok(log.includes('survive 7') && log.includes('escape'), log.join(', '));
+    });
+
+    it('a death that lands past the centre plays on the trap itself', () => {
+      const { r, log } = cross(300, false);
+      assert.ok(log.includes('die 7'), log.join(', '));
+      assert.ok(Math.abs(r.visual().y - 2) < 1e-6, `died at y=${r.visual().y}`);
+      assert.ok(r.takeSnap().y < 0, 'the renderer eases him back onto the trap');
+    });
+  });
+
   it('stands still when nothing is held and no trap is being crossed', () => {
     const { grid, traps, exit } = corridor();
     const r = createRunner(grid, traps, exit, events([]));

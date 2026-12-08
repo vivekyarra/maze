@@ -32,6 +32,13 @@ export type EngineCallbacks = {
    * (engine freezes; UI handles it).
    */
   resolveTrap: (trapId: number, action: Action) => Promise<{ survived: boolean; trueType: TrapType }>;
+  /**
+   * Optional head start: fired when a jump/roll locks onto the trap ahead (about a cell before it).
+   * The action can no longer change, so the UI may send the request now and hand its answer to the
+   * resolveTrap call that follows, so the verdict is usually back before he reaches the centre and he
+   * never stops there waiting. No visible side effects here; those stay in resolveTrap.
+   */
+  prefetchTrap?: (trapId: number, action: Action) => void;
   /** Fired after the ~1.5 s death moment (slow-mo, morph to true form) has played. */
   onDeathDone: (trapId: number, trueType: TrapType) => void;
   /** Mascot reached the exit cell. path = every cell visited in order, start..exit (consecutive, adjacent). */
