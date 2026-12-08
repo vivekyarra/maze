@@ -103,7 +103,7 @@ const SUSPENSE = 0.15;
 const LATE_TURN = 0.16;
 const BUFFER = 1.3;
 /** A jump/roll pressed up to this many cells before a trap's near edge is buffered, not wasted. */
-export const ACTION_BUFFER = 3.0;
+export const ACTION_BUFFER = 2.2;
 
 const DXS = [0, 1, 0, -1];
 const DYS = [-1, 0, 1, 0];

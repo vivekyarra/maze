@@ -19,7 +19,7 @@ export const WALK_SPEED = 2.2;
 export const RUN_SPEED = 4.0;
 
 /** The action must be performed within this many cells before the trap cell's near edge. */
-export const ACTION_WINDOW = 1.2;
+export const ACTION_WINDOW = 0.8;
 
 /** Minimum / maximum traps in a generated daily maze. */
 export const MIN_TRAPS = 6;
